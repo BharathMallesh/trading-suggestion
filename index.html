@@ -53,6 +53,7 @@
         <button type="button" data-sub="lbb" title="Best version of the popular YouTube swing strategies: Minervini trend template + Darvas box breakout + Weinstein 30-week exit; paper only">Leader box breakout</button>
         <button type="button" data-sub="bsr" title="Buy before a bonus or split goes ex, sell the day before the ex-date — passed 2023–24 and 2025–26 per trade; paper only">Bonus/split run-up</button>
         <button type="button" data-sub="ipo" title="Apply for the minimum retail lot in every mainboard IPO on its last day, sell at the listing open — a small add-on (≈ ₹3,500–17,000 a year per PAN in testing); paper only">IPO apply</button>
+        <button type="button" data-sub="eda" title="Pre-registered forward test (30 Nov 2026): buy the 10 most liquid stocks at the open of the session after each monthly expiry, sell at its close; paper only">Day after expiry</button>
       </div>
     </nav>
     <div class="note" id="viewNote"></div>
@@ -123,6 +124,7 @@
           <li><b>IPO apply</b> — minimum lot in every mainboard IPO, sell at the listing open: a small add-on, paper. <span class="note" style="display:inline">Trading strategies → IPO apply</span></li>
           <li><b>Six "don't buy now" warnings</b> (circuits, band cuts, trade-for-trade, ASM) — a caution, not a return source. <span class="note" style="display:inline">Investing → Don't buy now; ⚠ badges on the stock lists</span></li>
           <li><b>Bonus/split run-up</b> — a real per-trade edge, but the account trailed India mix in 2025–26; paper. <span class="note" style="display:inline">Trading strategies → Bonus/split run-up</span></li>
+          <li><b>Day after expiry</b> — stocks did better on the session after the monthly expiry in all three research periods, but it was found after looking, so it is not proven: frozen on 30 Nov 2026 and on paper only, one trade day a month from 30 Dec 2026 (unproven until ≥ 24 expiries). <span class="note" style="display:inline">Trading strategies → Day after expiry</span></li>
           <li><b>Expiry day</b> — SEBI FY25–26: 59–70% of index-option turnover is on expiry day, 75–80% within a day of it; prop / algo firms make ~98% of their profit in options and retail buyers lose most there; SEBI's Jane Street interim order (3 Jul 2025, under appeal; SAT orders reserved 21 Oct 2026) alleged expiry-day manipulation. The app's tests: buying options on expiry day or the day before lost in every version — don't buy options then. <span class="note" style="display:inline">Warning banners; the F&amp;O risk check blocks 0DTE buys</span></li>
           <li><b>Today's algo plan</b> puts the rules above into one daily checklist (Home, top). <span class="note" style="display:inline">Its record is the paper accounts' record</span></li>
           <li><b>Bonds</b> — only to reduce the worst fall, at a cost of about −1.8 pts a year of return.</li>
@@ -585,6 +587,26 @@
         <div id="fbOut" style="margin-top:10px">Press Find options.</div>
       </section>
 
+      <!-- Who makes money in F&O: static card (SEBI studies + the app's own simulation); first card on Options & risk, right after the expiry banner -->
+      <section class="card span2" id="foWinnersCard">
+        <h2>Who makes money in F&amp;O <span style="font-size:12px;color:var(--warn);font-weight:500">SEBI STUDIES FY22–FY26 · WHAT YOU CAN AND CAN'T COPY · NOT ADVICE</span></h2>
+        <div class="fwBox">
+          <table class="fwTable">
+            <thead><tr><th>Group</th><th>How they profit</th><th>Can you copy it with ₹1 lakh?</th></tr></thead>
+            <tbody>
+              <tr><td><b>Lucky traders</b> (most of the 9%)</td><td>Pure chance. When we simulated a million traders making random trades with real costs, about 1–2% made over ₹1 lakh. Only about 10% of those won again the next 3 years.</td><td>No, luck doesn't repeat</td></tr>
+              <tr><td><b>Option sellers</b> (about 2% of retail)</td><td>They collect premium like an insurance company. Only 44% of them lose, against 90% of buyers. When they lose, it's huge: ₹51.7 lakh on average for those who lost.</td><td>No. One lot needs ₹2.5–7 lakh margin, and one bad week can wipe the account.</td></tr>
+              <tr><td><b>Big-capital traders</b></td><td>They trade small relative to their wealth: losers drop to 36% for traders with over ₹1 crore of margin.</td><td>Only the habit, not the money</td></tr>
+              <tr><td><b>Older, patient traders</b></td><td>They trade less. Over-60s lose less often (79–81%) than under-30s (89–93%).</td><td>Yes, the habit</td></tr>
+              <tr><td><b>Steady winners</b> (only 0.5% profitable every year for 5 years)</td><td>Mostly big capital and computer-driven trading</td><td>No</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:13px;margin:10px 0 4px">Where the money goes: prop trading firms made ₹44,000 crore in FY26 (99% from algorithmic trading; the top 10 firms took 74.5%); brokers, exchanges and government take about 27% of retail losses.</p>
+        <p style="font-size:13px;margin:4px 0"><b>What you can copy:</b> few trades, low costs, never buy options on expiry day, small size, stop when losing.</p>
+        <div class="note">Source: SEBI studies FY22–FY26 (Sep 2024, Jul 2025, Aug 2026); simulation from this app's research. Not advice.</div>
+      </section>
+
       <!-- Spread paper tracker: ₹10,000 practice account trading the Fits-my-budget spreads -->
       <section class="card span2" id="spreadPaperCard">
         <h2>Spread paper tracker <span style="font-size:12px;color:var(--warn);font-weight:500">₹10,000 PRACTICE MONEY · UP TO 3 SPREADS · BEST ODDS FROM "FITS MY BUDGET" · STOCKS SOLD 2 SESSIONS BEFORE EXPIRY · PAPER ONLY</span></h2>
@@ -941,6 +963,7 @@
           <b>strongest stock</b> (for a short: the weakest sector's weakest stock), skip any stock already up or down 5%+ ("don't chase"), enter at about <b>9:21</b>,
           stop <b>1%</b> away, target <b>1%</b> (only <b>0.5%</b> when NIFTY's first five minutes are against the trade), and be <b>out by 9:45</b> whatever happens.
           No indicators, no news. Tested on the NIFTY 200 stocks after intraday charges. Paper only — not investment advice.</p>
+        <div class="failWarn" role="note"><b>⛔ Don't act on these Breakfast picks.</b> They are a record of a strategy that failed testing (5 years, 2020–26: lost money in every year, even before charges). Paper only — kept to show the real result, not to trade.</div>
         <div class="row" style="gap:8px">
           <button id="bfTodayBtn" type="button">Show today's picks</button>
           <button id="bfRunBtn" type="button" style="background:var(--soft);color:var(--ink);border:1px solid var(--line)">Re-run backtest (~20 s)</button>
@@ -1025,6 +1048,15 @@
         <div id="bsrOut" style="margin-top:10px">Loading…</div>
       </section>
 
+      <!-- Day after expiry: the loop-24 calendar finding (E+1), pre-registered 30 Nov 2026 and tested forward only; paper only (53-expiry-day-after.js) -->
+      <section class="card span2" id="edaCard">
+        <h2>Day after expiry <span style="font-size:12px;color:var(--warn);font-weight:500">PRE-REGISTERED FORWARD TEST · 10 MOST LIQUID STOCKS · E+1 OPEN → CLOSE · ₹1 LAKH · ONCE A MONTH · PAPER ONLY</span></h2>
+        <p class="hint">The loop-24 calendar research found that on the session <b>after</b> the monthly stock / NIFTY expiry, NSE's top-200 stocks did better than on an average day in all three periods (2008–19, 2020–22, 2023–26).
+          It was found after looking at many calendar cuts, so it is <b>not proven</b>. The rules were frozen on 30 Nov 2026, before any live result: after each monthly expiry's close, pick the 10 most liquid stocks
+          (20 sessions' traded value, "Don't buy now" stocks left out); on the next session buy ₹10,000 of each at the open and sell at the close, after intraday costs. Scored against NIFTY and 10 random liquid stocks. No broker orders.</p>
+        <div id="edaOut" style="margin-top:10px">Loading…</div>
+      </section>
+
       <!-- IPO apply: min retail lot in every mainboard IPO on its last day, sold at the listing open (loop 19, Nov 2026); paper only -->
       <section class="card span2" id="ipoCard">
         <h2>IPO apply <span style="font-size:12px;color:var(--warn);font-weight:500">EVERY MAINBOARD IPO · MINIMUM RETAIL LOT · LAST DAY · SELL AT THE LISTING OPEN · PAPER ONLY</span></h2>
@@ -1098,6 +1130,7 @@
             <div id="vpbCalcOut" style="font-size:13px;margin-top:6px"></div>
           </details>
         </div>
+        <div class="failWarn" role="note"><b>⛔ Don't act on these VWAP signals.</b> They are a record of a strategy that failed testing (5 years, 2020–26: lost money in every year after charges). Paper only — kept to show the real result, not to trade.</div>
         <div style="font-size:14px"><b>Today's signals</b> <span id="vpbTodayWhen" class="note" style="display:inline"></span>
           <button id="vpbTodayBtn" type="button" style="margin-left:6px;padding:3px 10px;background:var(--soft);color:var(--ink);border:1px solid var(--line)">Refresh</button></div>
         <div id="vpbToday" style="margin:6px 0 14px">Loading…</div>
@@ -1289,6 +1322,7 @@
     <script src="/static/js/50-afternoon-trend.js"></script>
     <script src="/static/js/51-cp-tournament.js"></script>
     <script src="/static/js/52-cp-stocks.js"></script>
+    <script src="/static/js/53-expiry-day-after.js"></script>
     <script src="/static/js/19-my-plan.js"></script>
     <script src="/static/js/20-rsi-swing.js"></script>
   </body>

@@ -7,7 +7,7 @@ function vpbRender(d) {
   const row = (name, x) => !x || !x.trades ? '' : `<tr><td style="text-align:left">${esc(name)}</td><td>${x.trades}</td><td>${Math.round(x.winRate * 100)}%</td><td>${rs(x.avgGrossRs)}</td><td>${rs(x.avgChargesRs)}</td>
     <td style="color:${x.avgNetRs >= 0 ? 'var(--up)' : 'var(--down)'}"><b>${rs(x.avgNetRs)}</b></td><td style="color:${x.totalNetRs >= 0 ? 'var(--up)' : 'var(--down)'}">${rs(x.totalNetRs)}</td><td>${x.tStat?.toFixed(1) ?? '–'}</td></tr>`;
   const head = '<table><thead><tr><th style="text-align:left">Version</th><th>Trades</th><th>Win</th><th>Avg before costs</th><th>Avg charges</th><th>Avg after costs</th><th>Total</th><th>t</th></tr></thead><tbody>';
-  let html = fiveYearBox(d.fiveYear);
+  let html = fiveYearBox(d.fiveYear) + vpfBox(d.filtered);
   if (b) {
     html += `<div style="font-size:14px"><b>Backtest verdict: ${esc(b.verdict)}</b></div>
       <div class="note">${b.sessions} sessions (${esc(b.from)} → ${esc(b.to)}) · risk ₹${b.rules.riskRs.toLocaleString('en-IN')} per trade</div>` + head +
@@ -19,7 +19,7 @@ function vpbRender(d) {
       `<div class="note">${esc(b.note)}</div>`;
   }
   const p = d.paper;
-  html += `<div style="font-size:14px;margin-top:10px"><b>Live paper record</b> ${p.startedAt ? `since ${esc(p.startedAt)}` : '(starts with the first session after today)'} — recorded every trading day after the close, for the video's rules, the improved version and the morning scanner side by side.</div>`;
+  html += `<div style="font-size:14px;margin-top:10px"><b>Live paper record</b> ${p.startedAt ? `since ${esc(p.startedAt)}` : '(starts with the first session after today)'} — recorded every trading day after the close, for the video's rules, the improved version, the morning scanner and (from ${esc(p.filteredFrom || '2026-12-01')}) the filtered version side by side.</div>`;
   const imp = d.improve?.pick;
   if (imp) html += `<div class="note">Improvement test (chosen on the first half, judged on the second): best was <b>${esc(imp.name)}</b> — ${imp.testVideoStocks.avgNetRs >= 0 ? '+' : '−'}₹${Math.abs(Math.round(imp.testVideoStocks.avgNetRs))}/trade on the video stocks but ${imp.testWiderStocks.avgNetRs >= 0 ? '+' : '−'}₹${Math.abs(Math.round(imp.testWiderStocks.avgNetRs))}/trade on 16 other stocks → ${imp.adopt ? 'adopted' : 'not adopted'}.</div>`;
   const r2 = d.improve?.round2;
@@ -63,7 +63,36 @@ function vpbRender(d) {
       `<table style="font-size:12px"><thead><tr><th style="text-align:left">Date</th><th>Stock</th><th>Side</th><th>Entry</th><th>Exit</th><th>Why</th><th>Net</th></tr></thead><tbody>${p.trades.map((t) =>
         `<tr><td style="text-align:left">${esc(t.date)} ${esc(t.time)} <span style="color:var(--muted);font-size:11px">${esc(t.variant || 'video')}</span></td><td>${esc(t.symbol.replace('.NS', ''))}</td><td>${esc(t.side)}</td><td>${t.entry.toFixed(2)}</td><td>${t.exit.toFixed(2)}</td><td>${esc(t.reason)}${t.seenLive === false ? ' <span style="color:var(--warn)" title="Not visible during the day: Yahoo corrected the candles after the close">· not seen live</span>' : ''}${t.rebuiltFromLive ? ' <span class="note" style="display:inline" title="Seen live; rebuilt from the live entry, stop and target because Yahoo revised the candles after the close">· from live</span>' : ''}</td><td style="color:${t.net >= 0 ? 'var(--up)' : 'var(--down)'}">${rs(t.net)}</td></tr>`).join('')}</tbody></table>`;
   } else html += '<div class="note">No paper trades recorded yet.</div>';
+  html += '<div class="note" style="margin-top:8px">Paper only — no orders are placed. Not advice.</div>';
   $('vpbOut').innerHTML = html;
+}
+// the filtered version (GO days + STRONG stocks, buys only): its 5-year test, by period, with the pre-registered verdict
+function vpfBox(f) {
+  if (!f?.variants) return '';
+  const rs = (v) => (v == null ? '–' : (v < 0 ? '−₹' : '+₹') + Math.abs(Math.round(v)).toLocaleString('en-IN'));
+  const col = (v) => (v > 0 ? 'var(--up)' : v < 0 ? 'var(--down)' : 'var(--muted)');
+  const P = { build: '2020–22 (build)', check: '2023–24 (check)', test: `2025 → ${String(f.to || '').slice(0, 7)} (test)` };
+  const cell = (x) => !x?.trades ? '<td>0</td><td>–</td><td>–</td><td>–</td><td>–</td>' : `<td>${x.trades}</td><td>${Math.round(x.winRate * 100)}%</td><td>${rs(x.avgGross)} / <b style="color:${col(x.avgNet)}">${rs(x.avgNet)}</b></td><td style="color:${col(x.total)}"><b>${rs(x.total)}</b></td><td>${x.tStat?.toFixed(1) ?? '–'}</td>`;
+  const rows = [...Object.entries(f.variants).map(([k, v]) => [k, v]), ...Object.entries(f.bases || {}).filter(([k]) => k === 'improved' || k === 'video').map(([k, v]) => [k === 'improved' ? 'base' : 'base (video)', v])];
+  const line = ([k, v]) => Object.keys(P).map((p, i) => `<tr${v.main ? ' style="background:var(--soft)"' : ''}>${i === 0 ? `<td rowspan="3" style="text-align:left;white-space:normal;min-width:180px">${v.main ? '<b>' : ''}${esc(k.startsWith('base') ? '' : k + ' ')}${esc(v.label)}${v.main ? '</b>' : ''}</td>` : ''}<td style="text-align:left">${P[p]}</td>${cell(v.per[p])}${i === 0 ? `<td rowspan="3">${rs(v.all.noBest10)}</td><td rowspan="3" style="color:${v.works ? 'var(--up)' : 'var(--down)'}"><b>${v.works ? 'passes' : 'fails'}</b></td>` : ''}</tr>`).join('');
+  const m = f.variants.F3;
+  const vs = m?.versus?.all;
+  const lv = f.levels?.all;
+  const lvLine = lv ? ['go', 'careful', 'stay'].map((l) => `${{ go: 'GO', careful: 'CAREFUL', stay: 'STAY OUT' }[l]} ${lv.sessions[l] || 0} days (improved, unfiltered: ${rs(lv.improved[l]?.avg)}/trade)`).join(' · ') + (lv.sessions.unknown ? ` · not computable ${lv.sessions.unknown} days (counted as not GO)` : '') : '';
+  return `<div style="margin:0 0 10px;padding:10px 12px;border-radius:10px;border:1px solid var(--down);font-size:13px"><b>Filtered version — 5-year test</b> <span class="note" style="display:inline">(GO days from "Trade today?" + STRONG stocks from Up/Down, buys only; both decided from closes before the open; rules fixed before the test; ${esc(f.from)} → ${esc(f.to)}, after charges)</span>
+    <div style="margin:6px 0;padding:8px 10px;border-radius:8px;background:var(--soft)"><b style="color:${m?.works ? 'var(--up)' : 'var(--down)'}">Verdict: ${esc(f.verdict || '')}</b>${vs ? ` The filters mostly remove trades, not losing trades: the main version kept ${vs.kept.trades} of ${vs.base.trades} unfiltered trades (${rs(vs.kept.avg)} a trade) and added ${vs.added.trades} (${rs(vs.added.avg)}), while the ${vs.removed.trades} it skipped averaged ${rs(vs.removed.avg)} — about the same loss per trade. It lost before charges too (${rs(m.all.avgGross)} a trade).` : ''}</div>
+    <div style="overflow-x:auto"><table style="font-size:12px;white-space:nowrap"><thead><tr><th style="text-align:left">Version</th><th style="text-align:left">Period</th><th>Trades</th><th>Won</th><th>Avg before / after charges</th><th>Total</th><th>t (by day)</th><th>2020→ without best 10</th><th>Bar</th></tr></thead><tbody>${rows.map(line).join('')}</tbody></table></div>
+    ${lvLine ? `<div class="note">"Trade today?" intraday level, 2020 →: ${lvLine}. GO days were not better days for this strategy.</div>` : ''}
+    <div class="note">Bar for "works" (set before the test): profit after charges in all three periods, t ≥ 2 in 2020–22, a profit without the best 10 trades, and more than ₹1 lakh in an arbitrage fund (${rs(m?.arbitrage)} after tax) once the profit is taxed at 31.2% — the main version made ${rs(m?.afterTax)}. A second, independent computation matched the main version exactly. Paper only — not advice.</div></div>`;
+}
+// the filtered version's morning check: the "Trade today?" level and which of the 4 stocks are STRONG (from closes before the open)
+function vpfMorning(m, title) {
+  if (!m) return '';
+  const word = { go: 'GO', careful: 'BE CAREFUL', stay: 'STAY OUT' };
+  const col = { go: 'var(--up)', careful: 'var(--warn)', stay: 'var(--down)' };
+  return `<div style="font-size:13px;margin-top:4px">${esc(title)} ${esc(m.session)}: "Trade today?" <b style="color:${col[m.level] || 'var(--muted)'}">${esc(word[m.level] || 'not available')}</b> <span class="note" style="display:inline">(from the ${esc(m.levelAsOf || '–')} close${m.signs?.length ? ': ' + esc(m.signs.join('; ')) : ', no warning signs'})</span>
+    · Up/Down at the ${esc(m.labelsAsOf || '–')} close: ${Object.entries(m.labels || {}).map(([s, l]) => `${esc(s)} <b style="color:${l === 'strong' ? 'var(--up)' : l === 'weak' ? 'var(--down)' : 'var(--muted)'}">${esc((l || '–').toUpperCase())}</b>`).join(', ')}
+    → ${!m.good ? '<b style="color:var(--down)">No trades today: not a good day.</b>' : m.qualifying?.length ? `good stocks today (buys only): <b>${esc(m.qualifying.join(', '))}</b>` : '<b>No trades today: none of the 4 stocks is STRONG.</b>'}</div>`;
 }
 // your capital / risk % (kept in this browser only)
 const SIZE_KEY = 'vpbSize';
@@ -116,6 +145,12 @@ async function vpbToday() {
     let h = '';
     for (const v of Object.values(d.variants || {})) {
       h += `<div style="font-size:13px;margin-top:8px"><b>${esc(v.label)}</b> — ${v.trades.length ? `${v.trades.length} trade${v.trades.length > 1 ? 's' : ''}, <span style="color:${v.netRs >= 0 ? 'var(--up)' : 'var(--down)'}">${rs(v.netRs)}</span>` : 'no trades'}${d.live ? ` · ${v.slotsLeft} slot${v.slotsLeft === 1 ? '' : 's'} left today` : ''}</div>`;
+      if (v.gated) {
+        h += d.upcoming ? vpfMorning(d.upcoming, 'Today') : '';
+        h += vpfMorning(v.filter, d.upcoming ? 'Last session' : d.live ? 'Today' : 'Session');
+        if (v.off && !v.filter && !v.trades.length) h +=`<div class="note">${esc(v.off)}</div>`;
+        if (v.recordFrom) h += `<div class="note">Paper record from ${esc(v.recordFrom)}. Same live replay and record as the other versions.</div>`;
+      }
       if (v.trades.length) h += `<table style="font-size:12px;margin-top:4px"><thead><tr><th style="text-align:left">Stock</th><th>Side</th><th>Entry time</th><th>Qty</th><th>Entry</th><th>Stop</th><th>Target</th><th>${d.live ? 'Now / exit' : 'Exit'}</th><th>Status</th><th>P&amp;L after charges</th><th>Chance at entry*</th></tr></thead><tbody>${v.trades.map((t) =>
         `<tr><td style="text-align:left">${esc(t.symbol.replace('.NS', ''))}</td><td>${esc(t.side)}</td><td>${esc(t.time)}</td><td>${t.qty}</td><td>${t.entry.toFixed(2)}</td><td>${t.stop.toFixed(2)}</td><td>${t.target == null ? 'trailing' : t.target.toFixed(2)}</td><td>${t.exit.toFixed(2)}</td><td>${t.open ? '<b>open</b>' : esc(t.reason === 'close' ? 'closed at last candle' : t.reason)}${t.rebuiltFromLive ? ' <span class="note" style="display:inline" title="Shown as first seen live; Yahoo has since revised the candles, so it is valued from its live entry, stop and target">· from live</span>' : ''}</td><td style="color:${t.net >= 0 ? 'var(--up)' : 'var(--down)'}"><b>${rs(t.net)}</b></td><td title="${esc(t.odds?.reasons?.map((r) => `${r.condition}: ${r.level} (${Math.round(r.winRate * 100)}% of ${r.signals})`).join(' · ') || 'plain win rate of past signals')}">${t.odds ? Math.round(t.odds.prob * 100) + '%' + (t.odds.adjusted ? '' : ' <span class="note" style="display:inline">(avg)</span>') : '–'}</td></tr>`).join('')}</tbody></table>`;
       if (v.revisedOnly?.length) h += `<div class="note" style="color:var(--warn)">Revised only (not shown live, not in the record): ${v.revisedOnly.map((t) => `${esc(t.symbol.replace('.NS', ''))} ${esc(t.side)} ${esc(t.time)} (${rs(t.net)})`).join(', ')} — appeared after Yahoo corrected earlier candles, so nobody watching could have taken it.</div>`;

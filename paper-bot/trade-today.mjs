@@ -10,8 +10,16 @@
 
 import { pathToFileURL } from 'node:url';
 import { candles } from '../market-data.mjs';
-import { lastSessionDate } from './market-calendar.mjs';
-import { nextTradingDay } from './my-plan.mjs';
+import { lastSessionDate, isTradingDay } from './market-calendar.mjs';
+
+// the next trading day after `date` (same as my-plan.mjs nextTradingDay; kept here so this module stays light —
+// importing my-plan pulled in intraday-5y.mjs, a cycle when intraday-5y.mjs runs as the CLI and loads the VWAP gates)
+const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+export function nextTradingDay(date) {
+  let d = addDays(date, 1);
+  for (let k = 0; k < 12 && !isTradingDay(d); k++) d = addDays(d, 1);
+  return d;
+}
 
 export const SIGNS = {
   vixJump: 'India VIX jumped 10% or more at the last close (fear rising fast)',

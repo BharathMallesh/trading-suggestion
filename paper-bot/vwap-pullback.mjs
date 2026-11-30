@@ -102,6 +102,9 @@ export function backtestStock(symbol, rows, rules = RULES, ctx = {}) {
     const t = hhmm(b);
     if (tradedToday === d) continue;
     if (t < rules.firstEntry || t >= rules.lastEntry) continue;
+    // "filtered" version (vwap-filtered.mjs): a good day / good stock decided before the open; no gate → no trade
+    if (rules.goodDay && !ctx.goodDay?.(d)) continue;
+    if (rules.goodStock && !ctx.goodStock?.(symbol, d)) continue;
     if (b.ma == null || b.atr == null || !(b.atr > 0)) continue;
     const prev = bars[i - 1];
     if (prev.ma == null) continue;
@@ -110,6 +113,7 @@ export function backtestStock(symbol, rows, rules = RULES, ctx = {}) {
     if (prev.close > prev.ma && prev.close > prev.vwap && b.low <= b.ma && b.close > b.ma && b.close > b.vwap) side = 'long';
     else if (prev.close < prev.ma && prev.close < prev.vwap && b.high >= b.ma && b.close < b.ma && b.close < b.vwap) side = 'short';
     if (!side) continue;
+    if (rules.longOnly && side !== 'long') continue; // buys only: a later long the same stock-day can still be taken
     // optional filters (all off in the video's rules)
     const dir = side === 'long' ? 1 : -1;
     if (rules.vwapSlope) {
@@ -538,11 +542,27 @@ export const PAPER_VARIANTS = {
   // moved ≥ 0.5% from yesterday's close by 09:30, in that direction. Break-even in the test
   // (+₹40/trade, t 0.23) — tracked to see if it holds, NOT proven.
   scanner: { label: 'Morning scanner: 20 stocks, gap ≥ 0.5% + daily trend + 3×ATR (unproven)', rules: { ...RULES, ...FILTERS.dailyTrend, ...FILTERS.stop3atr, ...FILTERS.morningGap }, stocks: [...new Set([...VIDEO_STOCKS, ...EVAL_UNIVERSE])] },
+  // 30 Nov 2026 (user: "buy only the stocks that will do good today, and skip days that are not good for trading"):
+  // the improved rules, only on "Trade today?" GO days, buys only, only in Up/Down STRONG stocks — both decided from
+  // closes BEFORE the open (vwap-filtered.mjs). Failed its 5-year test; tracked on paper as asked, NOT proven.
+  filtered: { label: 'Filtered: GO days + STRONG stocks, buys only — improved rules (unproven)', rules: { ...RULES, ...FILTERS.dailyTrend, ...FILTERS.stop3atr, longOnly: true, goodDay: true, goodStock: true }, gates: true, startedAt: '2026-12-01' },
 };
+/** Day / stock gates for the "filtered" version (null when not available: then it takes no trades). */
+async function gatesFor(loadCandles, now, given) {
+  if (given !== undefined) return given;
+  if (loadCandles !== candles) return null; // injected candles (tests): no real gate data
+  try {
+    return await (await import('./vwap-filtered.mjs')).loadGates({ loadCandles, now });
+  } catch {
+    return null;
+  }
+}
+const ctxOf = (v, daily, gates) => (v.gates ? { daily, goodDay: gates?.goodDay, goodStock: gates?.goodStock } : { daily });
 
-export async function paperUpdate({ loadCandles = candles, now = new Date() } = {}) {
+export async function paperUpdate({ loadCandles = candles, now = new Date(), gates } = {}) {
   const st = loadPaper() || { startedAt: istNow(now).date, stocks: VIDEO_STOCKS, trades: [] };
-  st.variants = Object.fromEntries(Object.entries(PAPER_VARIANTS).map(([k, v]) => [k, { label: v.label, rules: v.rules }]));
+  st.variants = Object.fromEntries(Object.entries(PAPER_VARIANTS).map(([k, v]) => [k, { label: v.label, rules: v.rules, ...(v.startedAt ? { startedAt: v.startedAt } : {}) }]));
+  const g = await gatesFor(loadCandles, now, gates);
   const t = istNow(now);
   const lastComplete = t.mins >= 15 * 60 + 35 ? t.date : null; // today counts only after the close
   const p1 = Math.floor(now.getTime() / 1000) - 14 * 86400;
@@ -562,10 +582,11 @@ export async function paperUpdate({ loadCandles = candles, now = new Date() } = 
   st.revisedOnly ||= []; // signals that appeared only in candles Yahoo revised after the close
   for (const [key, v] of Object.entries(PAPER_VARIANTS)) {
     const list = v.stocks || st.stocks;
-    const all = data.filter((x) => list.includes(x.s)).flatMap(({ s, rows, daily }) => backtestStock(s, rows, v.rules, { daily }));
-    const allPerDay = all.filter((x) => x.date >= st.startedAt && (x.date < t.date || x.date === lastComplete));
+    const all = data.filter((x) => list.includes(x.s)).flatMap(({ s, rows, daily }) => backtestStock(s, rows, v.rules, ctxOf(v, daily, g)));
+    const from = v.startedAt && v.startedAt > st.startedAt ? v.startedAt : st.startedAt; // a version added later starts then
+    const allPerDay = all.filter((x) => x.date >= from && (x.date < t.date || x.date === lastComplete));
     // every completed day in the data window is (re)built under the live-first rule
-    const days = [...new Set([...allPerDay.map((x) => x.date), ...Object.keys(seen.days || {}).filter((d) => d >= st.startedAt && (d < t.date || d === lastComplete) && rowsBySymbol.size && [...rowsBySymbol.values()].some((rows) => rows.some((r) => String(r.date).startsWith(d))))])].sort();
+    const days = [...new Set([...allPerDay.map((x) => x.date), ...Object.keys(seen.days || {}).filter((d) => d >= from && (d < t.date || d === lastComplete) && rowsBySymbol.size && [...rowsBySymbol.values()].some((rows) => rows.some((r) => String(r.date).startsWith(d))))])].sort();
     for (const d of days) {
       const recomputed = accountTrades(all.filter((x) => x.date === d), v.rules.maxPerDay);
       const before0 = st.trades.filter((y) => (y.variant || 'video') === key && y.date === d);
@@ -658,7 +679,7 @@ export function trustMeter(sum) {
 export function closeSummary(st, date) {
   return Object.entries(PAPER_VARIANTS).map(([k, v]) => {
     const tr = (st?.trades || []).filter((x) => (x.variant || 'video') === k && x.date === date);
-    const short = { video: 'Video rules', improved: 'Improved', scanner: 'Scanner' }[k] || v.label;
+    const short = { video: 'Video rules', improved: 'Improved', scanner: 'Scanner', filtered: 'Filtered' }[k] || v.label;
     if (!tr.length) return `${short}: no trades`;
     const net = tr.reduce((a, x) => a + x.net, 0);
     return `${short}: ${tr.length} trade${tr.length > 1 ? 's' : ''} ${net >= 0 ? '+' : '−'}₹${Math.abs(Math.round(net)).toLocaleString('en-IN')} (${tr.map((x) => `${x.symbol.replace('.NS', '')} ${x.reason}`).join(', ')})`;
@@ -670,7 +691,7 @@ export function closeSummary(st, date) {
  * its 20 MA and VWAP, and the trades each paper version has taken so far,
  * valued at the latest candle (after charges, as if closed now).
  */
-export async function todaySignals({ loadCandles = candles, now = new Date(), sizing = null, oddsLookup = null } = {}) {
+export async function todaySignals({ loadCandles = candles, now = new Date(), sizing = null, oddsLookup = null, gates } = {}) {
   const t = istNow(now);
   const p1 = Math.floor(now.getTime() / 1000) - 8 * 86400;
   const symbols = [...new Set([...VIDEO_STOCKS, ...Object.values(PAPER_VARIANTS).flatMap((v) => v.stocks || [])])];
@@ -701,10 +722,15 @@ export async function todaySignals({ loadCandles = candles, now = new Date(), si
   }).filter(Boolean);
   const variants = {};
   const seen = loadSeen();
+  const g = await gatesFor(loadCandles, now, gates);
+  // the filtered version's morning check for this session: the "Trade today?" level and the STRONG stocks, both from closes before the open
+  const filter = g?.morning ? g.morning(date, VIDEO_STOCKS) : null;
+  // before today's first candle (e.g. 08:30) the latest candles are yesterday's: also show today's check
+  const upcoming = g?.morning && isTradingDay(t.date) && t.date > date ? g.morning(t.date, VIDEO_STOCKS) : null;
   for (const [k, v] of Object.entries(PAPER_VARIANTS)) {
     const list = v.stocks || VIDEO_STOCKS;
     const rules = sizing ? { ...v.rules, riskRs: sizing.riskRs, capital: sizing.capital } : v.rules;
-    const all = data.filter((x) => list.includes(x.s)).flatMap(({ s, rows, daily }) => backtestStock(s, rows, rules, { daily }));
+    const all = data.filter((x) => list.includes(x.s)).flatMap(({ s, rows, daily }) => backtestStock(s, rows, rules, ctxOf(v, daily, g)));
     const current = accountTrades(all, v.rules.maxPerDay).filter((x) => x.date === date);
     // live first: trades already seen in a snapshot stay (rebuilt from their levels if Yahoo revised the
     // candles); a not-yet-seen trade counts as new only if it appeared after the latest snapshot
@@ -724,12 +750,18 @@ export async function todaySignals({ loadCandles = candles, now = new Date(), si
     }
     const trades = shown.map((x) => ({ ...x, open: x.reason === 'close' && live, odds: oddsLookup ? oddsLookup(x) : null }));
     variants[k] = { label: v.label, trades, revisedOnly, netRs: trades.reduce((a, x) => a + x.net, 0), slotsLeft: Math.max(0, v.rules.maxPerDay - trades.length), stocks: list.length };
+    if (v.gates) {
+      const off = !filter ? 'The day / stock check is not available right now, so this version takes no trades.'
+        : filter.level !== 'go' ? 'No trades today: not a good day.'
+          : !filter.qualifying.length ? 'No trades today: none of the 4 stocks is STRONG.' : null;
+      Object.assign(variants[k], { gated: true, filter, off, recordFrom: v.startedAt || null, slotsLeft: off ? 0 : variants[k].slotsLeft });
+    }
   }
   return {
     at: now.toISOString(), date, live,
     lastBar: stocks.map((x) => x.time).sort().pop(),
     newEntriesUntil: RULES.lastEntry, exitAt: RULES.exitAt,
-    stocks, variants, sizing: sizing || { capital: RULES.capital, riskPct: 1, riskRs: RULES.riskRs, standard: true },
+    stocks, variants, filter, upcoming, sizing: sizing || { capital: RULES.capital, riskPct: 1, riskRs: RULES.riskRs, standard: true },
     note: 'Same rules as the paper record, on the 5-minute candles so far. Open trades are valued at the latest candle after charges (as if closed now); they end at the stop, the target or 15:00. The official record is written after the close. Paper only — not a signal to trade.',
   };
 }
@@ -871,7 +903,7 @@ export function paperSummary(st = loadPaper(), sizing = null) {
     return [k, { label: v.label, ...sum, trust: trustMeter(sum), live, ...(sizing ? { yours: summarise(resizeTrades(mine, sizing)) } : {}) }];
   }));
   const rebuilt = st.trades.filter((x) => x.rebuiltFromLive).length;
-  return { startedAt: st.startedAt, updatedAt: st.updatedAt, summary: byVariant.video, byVariant, trades: st.trades.slice(-20).reverse(), revisedOnly: (st.revisedOnly || []).slice(-20).reverse(), rebuilt };
+  return { startedAt: st.startedAt, updatedAt: st.updatedAt, summary: byVariant.video, byVariant, trades: st.trades.slice(-20).reverse(), revisedOnly: (st.revisedOnly || []).slice(-20).reverse(), rebuilt, filteredFrom: PAPER_VARIANTS.filtered.startedAt };
 }
 
 export function loadImprove() {

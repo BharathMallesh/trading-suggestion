@@ -90,6 +90,7 @@ import { loadMlPaper } from './paper-bot/ml-picks.mjs';
 import { loadGlobalMixPaper, RESEARCH as GLOBAL_RESEARCH } from './paper-bot/global-mix.mjs';
 import { finalist2View } from './paper-bot/finalist2.mjs';
 import { afternoonView } from './paper-bot/afternoon-trend.mjs';
+import { expiryDayAfterView } from './paper-bot/expiry-day-after.mjs';
 import { tournamentView } from './paper-bot/cp-tournament.mjs';
 import { stocksView as cpStocksView } from './paper-bot/cp-stocks.mjs';
 import { loadIntraday5y } from './paper-bot/intraday-5y.mjs';
@@ -127,6 +128,7 @@ import { loadNiftyDip, niftyDipTest, saveNiftyDip, loadNiftyDipPaper, niftyDipTo
 import { loadBreakfast, breakfastTest, saveBreakfast, breakfastToday, loadBreakfastPaper, summarise as bfSummarise, isFlatOpen } from './paper-bot/breakfast.mjs';
 import { compareStrategies } from './paper-bot/compare.mjs';
 import { lanConfig, saveLan, isLoopback, isPrivate, localUrls, loginAttempt, validSession, logout, loginPage } from './paper-bot/lan.mjs';
+import { loadVwapFiltered } from './paper-bot/vwap-filtered.mjs';
 import { vwapPullbackTest, saveVwapPullback, loadVwapPullback, paperSummary, paperUpdate, loadImprove, todaySignals, parseSizing, sizeTrade, noteLiveSeen } from './paper-bot/vwap-pullback.mjs';
 import { nseOpenNow } from './paper-bot/market-calendar.mjs';
 import { bigMove, evaluateBigMove, saveBigMoveEval, loadBigMoveEval } from './paper-bot/big-move.mjs';
@@ -690,7 +692,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/vwap-pullback') {
       const sizing = parseSizing(url.searchParams.get('capital') ?? undefined, url.searchParams.get('riskPct') ?? undefined);
-      return json(res, 200, { backtest: loadVwapPullback(), paper: paperSummary(undefined, sizing), improve: loadImprove(), odds: loadOdds(), fiveYear: loadIntraday5y()?.vwap || null });
+      return json(res, 200, { backtest: loadVwapPullback(), paper: paperSummary(undefined, sizing), improve: loadImprove(), odds: loadOdds(), fiveYear: loadIntraday5y()?.vwap || null, filtered: loadVwapFiltered() });
     }
     // --- trade planner, journal, daily loss limit, price alerts ---
     if (req.method === 'GET' && url.pathname === '/api/journal') {
@@ -857,6 +859,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/matrix-calendar') return json(res, 200, loadMatrixCalendar() || {});
     if (req.method === 'GET' && url.pathname === '/api/lbb-swing') return json(res, 200, loadLbbPaper() || {}); // Trading strategies → Leader box breakout (paper)
     if (req.method === 'GET' && url.pathname === '/api/bonus-runup') return json(res, 200, loadBonusRunupPaper() || {}); // Trading strategies → Bonus/split run-up (paper)
+    if (req.method === 'GET' && url.pathname === '/api/expiry-day-after') return json(res, 200, expiryDayAfterView()); // Trading strategies → Day after expiry (pre-registered forward test, paper only)
     if (req.method === 'GET' && url.pathname === '/api/ipo-apply') return json(res, 200, loadIpoApplyPaper() || {}); // Trading strategies → IPO apply (paper)
     if (req.method === 'GET' && url.pathname === '/api/avoid-list') return json(res, 200, avoidListView()); // Investing → Don't buy now (+ badges on the stock lists)
     // Investing → News watch: per-stock news, event type, AI call + its scorecard (calls never feed any strategy)

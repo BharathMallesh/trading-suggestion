@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The intraday strategies on 5 years of 5-minute candles (library + CLI): the YouTube intraday paper versions
-// (video rules / improved / morning scanner) and the Breakfast strategy, with their CURRENT rules unchanged, on the
+// (video rules / improved / morning scanner / filtered) and the Breakfast strategy, with their CURRENT rules unchanged, on the
 // Groww long history (paper-bot/data/candles-hist, from 2020). Same backtest code as the 52-day tests, same charges.
 // 2020–22 vs 2023 → and year by year. Today's stock lists are used for the whole period (stocks that left the
 // lists are missing), which flatters the results slightly. Research only.
@@ -63,7 +63,8 @@ export async function intradayTrades({ loadCandles = candles, read = readHist, b
   };
   const out = { vwap: {}, breakfast: null };
 
-  // YouTube intraday: the three paper versions
+  // YouTube intraday: the paper versions (the filtered one with its day / stock gates from closes before each session)
+  let gates = null;
   for (const [key, v] of Object.entries(vp.PAPER_VARIANTS)) {
     const list = v.stocks || vp.VIDEO_STOCKS;
     const data = [];
@@ -71,7 +72,9 @@ export async function intradayTrades({ loadCandles = candles, read = readHist, b
       const rows = read(s).filter((r) => r.close > 0 && r.high > 0);
       if (rows.length) data.push({ s, rows, daily: await daily(s) });
     }
-    const trades = vp.accountTrades(data.flatMap(({ s, rows, daily: d }) => vp.backtestStock(s, rows, v.rules, { daily: d })), v.rules.maxPerDay);
+    if (v.gates && !gates) gates = await (await import('./vwap-filtered.mjs')).loadGates({ loadCandles, history: true });
+    const ctx = v.gates ? { goodDay: gates.goodDay, goodStock: gates.goodStock } : {};
+    const trades = vp.accountTrades(data.flatMap(({ s, rows, daily: d }) => vp.backtestStock(s, rows, v.rules, { ...ctx, daily: d })), v.rules.maxPerDay);
     out.vwap[key] = { v, stocks: data.length, sessions: new Set(data.flatMap((x) => x.rows.map((r) => r.date.slice(0, 10)))).size, trades };
   }
 

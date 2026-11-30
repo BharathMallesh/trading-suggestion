@@ -180,6 +180,7 @@ export async function dayPatternsStudy({ loadCandles = candles, now = new Date()
   // YouTube intraday (the three paper versions, on the saved 5-minute history)
   const vwapLabels = { video: 'YouTube intraday · video rules', improved: 'YouTube intraday · improved', scanner: 'YouTube intraday · scanner' };
   for (const [key, v] of Object.entries(vp.PAPER_VARIANTS)) {
+    if (v.gates) continue; // the filtered version needs its day / stock gates: its 5-year numbers are on the VWAP card (vwap-filtered.mjs)
     const list = v.stocks || vp.VIDEO_STOCKS;
     const data = (await mapLimit(list, 4, async (s) => {
       try {

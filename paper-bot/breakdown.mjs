@@ -32,6 +32,7 @@ import { summarise as athSummarise } from './ath-swing.mjs';
 import { summarise as rsiSummarise } from './rsi-swing.mjs';
 import { paperView as dipPaperView, versionOf as dipVersionOf } from './nifty-dip.mjs';
 import { summarise as atSummarise } from './afternoon-trend.mjs';
+import { scorecard as edaScorecard } from './expiry-day-after.mjs';
 import { contestantStats, versions as cpVersions, CONTESTANTS as CP_CONTESTANTS } from './cp-tournament.mjs';
 import { callRows as cpsCallRows, statsOf as cpsStatsOf, versions as cpsVersions, CONTESTANTS as CPS_CONTESTANTS } from './cp-stocks.mjs';
 
@@ -46,6 +47,7 @@ export const STRATEGIES = {
   'nifty-dip': 'NIFTY dip-buy', 'ml-picks': 'ML stock picks', 'india-mix': 'India mix', 'steady-mix': 'Steady mix', momentum10: 'Momentum 10',
   momentum: 'Momentum 20', 'global-mix': 'Global mix', finalist2: 'Finalist 2', 'afternoon-trend': 'Afternoon trend (option buying)', 'cp-tournament': 'Call / Put tournament',
   'cp-stocks': 'Call / Put tournament — stocks',
+  'expiry-day-after': 'Day after expiry',
 };
 export const GROUPS = ['weekday', 'weekOfMonth', 'month', 'quarter', 'fyQuarter', 'year'];
 export const MIN_TRADES = 20; // fewer trades in a bucket: "too few to judge"
@@ -214,7 +216,7 @@ export const PAPER_ADAPTERS = {
     const apps = Object.values(st.applications);
     const settled = apps.filter((a) => a.status === 'settled');
     const pending = apps.filter((a) => !['settled', 'no listing', 'no data'].includes(a.status));
-    collector(out, f)({ strategy: 'ipo-apply', version: 'expected', source: 'paper' }, [...settled, ...pending.map((a) => ({ ...a, open: true }))], (a) => ({ symbol: a.symbol, side: 'long', entryDate: a.closeDate, exitDate: a.listingDate, pnl: a.open ? null : a.expPnl, open: a.open }));
+    collector(out, f)({ strategy: 'ipo-apply', version: 'expected', source: 'paper' }, [...settled, ...pending.map((a) => ({ ...a, pendingRow: true }))], (a) => ({ symbol: a.symbol, side: 'long', entryDate: a.closeDate, exitDate: a.listingDate, pnl: a.pendingRow ? null : a.expPnl, open: !!a.pendingRow })); // an application's own `open` field is the listing-day open PRICE, not "still open"
     report(out, { strategy: 'ipo-apply', version: 'expected', source: 'paper', unit: '₹', trades: st.totals?.settled ?? 0, net: st.totals?.expected?.pnl ?? 0, by: 'ipo-apply-paper.json totals.expected (expected value, the card)' });
   },
   'nifty-dip-paper.json': (st, out, f) => {
@@ -237,6 +239,15 @@ export const PAPER_ADAPTERS = {
     collector(out, f)({ strategy: 'afternoon-trend', version: 'paper', source: 'paper' }, trades, (t) => ({ symbol: 'NIFTY', side: 'long', entryDate: t.date, exitDate: t.date, pnl: t.pnl, gross: t.gross, charges: t.charges, retPct: num(t.ret) != null ? t.ret * 100 : null }));
     const s = atSummarise(st.days);
     report(out, { strategy: 'afternoon-trend', version: 'paper', source: 'paper', unit: '₹', trades: s.n, net: s.totalRs, by: 'afternoon-trend.mjs summarise() (the card)' });
+  },
+  // Day after expiry (pre-registered forward test): one row per settled stock trade on E+1 (open → close, intraday costs);
+  // planned picks (not yet traded), skipped stocks, the random basket and the overnight variant are left out
+  'expiry-day-after-paper.json': (st, out, f) => {
+    if (!Array.isArray(st.expiries)) throw new Error('no expiries array');
+    const trades = st.expiries.filter((x) => x && x.status === 'done').flatMap((x) => (x.trades || []).filter((t) => t.shares > 0).map((t) => ({ ...t, date: x.tradeDate })));
+    collector(out, f)({ strategy: 'expiry-day-after', version: 'paper', source: 'paper' }, trades, (t) => ({ symbol: t.symbol, side: 'long', entryDate: t.date, exitDate: t.date, pnl: t.net, gross: t.gross, charges: t.charges, retPct: t.retPct }));
+    const s = edaScorecard(st.expiries);
+    report(out, { strategy: 'expiry-day-after', version: 'paper', source: 'paper', unit: '₹', trades: st.expiries.filter((x) => x && x.status === 'done').reduce((a, x) => a + (x.totals?.n || 0), 0), net: s.totalNet, by: 'expiry-day-after.mjs scorecard() (the card)' });
   },
   // Call / Put tournament (forward test): one series per contestant (version = its id), the scored TODAY (open → close) calls
   // with a paper P&L, current frozen versions only — TEST entries, NO TRADE days and expiry days (no P&L) are left out
@@ -340,7 +351,7 @@ export const BACKTEST_ADAPTERS = {
 };
 /** The total each backtest card shows, from its own saved file (what the --build trades must add up to). */
 const CARD_TOTALS = {
-  ...Object.fromEntries(['video', 'improved', 'scanner'].map((v) => [`vwap|${v}`, (read) => { const d = read('intraday-5y.json'); const a = d?.vwap?.[v]; return a?.all ? { unit: '₹', trades: a.all.trades, net: a.all.total, byYear: a.byYear, at: d.at, by: `intraday-5y.json vwap.${v} (the 5-year card)` } : null; }])),
+  ...Object.fromEntries(['video', 'improved', 'scanner', 'filtered'].map((v) => [`vwap|${v}`, (read) => { const d = read('intraday-5y.json'); const a = d?.vwap?.[v]; return a?.all ? { unit: '₹', trades: a.all.trades, net: a.all.total, byYear: a.byYear, at: d.at, by: `intraday-5y.json vwap.${v} (the 5-year card)` } : null; }])),
   'breakfast|all': (read) => { const d = read('intraday-5y.json'); const a = d?.breakfast; return a?.all ? { unit: '₹', trades: a.all.trades, net: a.all.total, byYear: a.byYear, at: d.at, by: 'intraday-5y.json breakfast (the 5-year card)' } : null; },
   ...Object.fromEntries(['V', 'S'].map((v) => [`one-fifteen|${v}`, (read) => { const d = read('one-fifteen.json'); const a = d?.results?.[`${v}|3|reversal`]?.account; return a?.all ? { unit: '₹', trades: a.all.trades, net: a.all.totalNetRs, at: d.at, by: `one-fifteen.json results.${v}|3|reversal.account (the card)` } : null; }])),
   ...Object.fromEntries(['standard', 'deep'].map((v) => [`nifty-dip|${v}`, (read) => { const d = read('nifty-dip.json'); const a = d?.versions?.[v]?.all; return a ? { unit: '₹', trades: a.trades, net: a.totalNetRs, at: d.at, by: `nifty-dip.json versions.${v}.all (the card)` } : null; }])),
@@ -708,7 +719,7 @@ export async function buildBacktest({ log = console.log, only = null, file = joi
   };
   const p2019 = Math.floor(Date.parse('2019-01-01') / 1000);
 
-  // YouTube intraday (VWAP), the three paper versions, and Breakfast (5 years): intraday-5y.mjs's own loop
+  // YouTube intraday (VWAP), the four paper versions (filtered: with its day / stock gates), and Breakfast (5 years): intraday-5y.mjs's own loop
   // (intradayTrades), so the rows are built from the same candle set as the card's numbers (round 79, S-B1)
   let intra = null;
   const intraday = async () => (intra ||= await (await import('./intraday-5y.mjs')).intradayTrades({ loadCandles: candles, read: readHist, breakfast: want('breakfast') }));

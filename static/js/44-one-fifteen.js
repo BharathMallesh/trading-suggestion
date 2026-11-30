@@ -75,6 +75,7 @@ function r1Render(d) {
     html += `<div style="font-size:14px;margin-top:12px"><b>Paper record</b> since ${esc(p.startedAt)} (updated after the close from the saved 5-minute candles)</div>
       <ul style="font-size:12px;margin:4px 0 6px 18px;padding:0">${['V', 'S', 'I'].map((k) => `<li>${recLine(k)}</li>`).join('')}</ul>`;
     const su = p.setups;
+    if (su?.list) html += `<div class="failWarn" role="note"><b>⛔ Don't act on these 1:15 setups.</b> They are a record of a strategy that failed testing (5 years, 2020–26: lost money in every year after charges). Paper only — kept to show the real result, not to trade.</div>`;
     if (su?.list) html += `<div style="font-size:13px"><b>Setups on ${esc(su.date || '–')}</b>: ${su.list.length ? su.list.map((x) => `${esc(x.symbol.replace('.NS', ''))} ${x.move >= 0 ? '+' : ''}${r1F(x.move, 1)}% → ${x.side === 'short' ? 'sell below' : 'buy above'} ₹${r1F(x.level, 2)} (stop ₹${r1F(x.stop, 2)}) ${x.triggered ? `· triggered ${esc(x.triggered)}` : '· not triggered'}`).join(' · ') : 'no stock moved 3% by 13:15.'}</div>`;
     const lv = p.levels;
     if (lv?.list) html += `<div class="note">Levels still valid next session until 15:15 (video version, paper): ${lv.list.length ? lv.list.map((x) => `${esc(x.symbol.replace('.NS', ''))} ${x.side === 'short' ? 'sell below' : 'buy above'} ₹${r1F(x.level, 2)}, stop ₹${r1F(x.stop, 2)}${x.fno ? '' : ' (not F&amp;O)'}`).join(' · ') : 'none'}.</div>`;

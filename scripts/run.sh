@@ -71,6 +71,8 @@ do_collect() {
   node paper-bot/ipo-apply.mjs --paper || true
   # Don't-buy-now warnings (loop 14): NSE PR zip (circuits, series), band changes and ASM lists → 5/20-session avoid list
   node paper-bot/avoid-list.mjs --paper || true
+  # Day after expiry (loop-24 calendar finding, pre-registered 30 Nov 2026): picks the 10 most liquid stocks on a monthly expiry day (after the avoid list above), settles E+1 open → close from NSE's file. PAPER ONLY
+  node paper-bot/expiry-day-after.mjs --paper || true
   # News watch: NSE announcements + headlines for the Momentum 10 / India mix / added stocks, AI call + scorecard (calls feed nothing else)
   OPENROUTER_API_KEY="$(key trading-research-openrouter)" node paper-bot/news-watch.mjs --run || true   # AI key for this command only (empty: news + events, rule calls)
   # Morning news pick: score the outstanding picks and their random controls (entry at the pick day's open)
