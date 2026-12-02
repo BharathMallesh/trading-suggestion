@@ -91,7 +91,7 @@ import { loadGlobalMixPaper, RESEARCH as GLOBAL_RESEARCH } from './paper-bot/glo
 import { finalist2View } from './paper-bot/finalist2.mjs';
 import { afternoonView } from './paper-bot/afternoon-trend.mjs';
 import { expiryDayAfterView } from './paper-bot/expiry-day-after.mjs';
-import { view as mlShort1View } from './paper-bot/ml-short1.mjs';
+import { view as mlShort1View, livePick as mlShort1LivePick, liveDue as mlShort1LiveDue, liveStatus as mlShort1LiveStatus } from './paper-bot/ml-short1.mjs';
 import { tournamentView } from './paper-bot/cp-tournament.mjs';
 import { stocksView as cpStocksView } from './paper-bot/cp-stocks.mjs';
 import { loadIntraday5y } from './paper-bot/intraday-5y.mjs';
@@ -131,7 +131,7 @@ import { compareStrategies } from './paper-bot/compare.mjs';
 import { lanConfig, saveLan, isLoopback, isPrivate, localUrls, loginAttempt, validSession, logout, loginPage } from './paper-bot/lan.mjs';
 import { loadVwapFiltered } from './paper-bot/vwap-filtered.mjs';
 import { vwapPullbackTest, saveVwapPullback, loadVwapPullback, paperSummary, paperUpdate, loadImprove, todaySignals, parseSizing, sizeTrade, noteLiveSeen } from './paper-bot/vwap-pullback.mjs';
-import { nseOpenNow } from './paper-bot/market-calendar.mjs';
+import { nseOpenNow, isTradingDay } from './paper-bot/market-calendar.mjs';
 import { bigMove, evaluateBigMove, saveBigMoveEval, loadBigMoveEval } from './paper-bot/big-move.mjs';
 import { testPositioning, saveResult as savePositioning, loadResult as loadPositioning } from './paper-bot/options-positioning.mjs';
 import { llmLastModel } from './ling-client.mjs';
@@ -143,6 +143,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
 let expectCache = null; // /api/expectations (daily)
 let fundsCache = null; // /api/index-funds (daily)
+let mlsQuoteCache = null; // /api/ml-short1 live price (1 minute)
 let vwapTodayCache = null; // /api/vwap-today (1 minute)
 let todayScanCache = null; // /api/today-scan (2 minutes)
 let athScanCache = null; // /api/ath-swing/scan (10 minutes)
@@ -860,7 +861,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/matrix-calendar') return json(res, 200, loadMatrixCalendar() || {});
     if (req.method === 'GET' && url.pathname === '/api/lbb-swing') return json(res, 200, loadLbbPaper() || {}); // Trading strategies → Leader box breakout (paper)
     if (req.method === 'GET' && url.pathname === '/api/bonus-runup') return json(res, 200, loadBonusRunupPaper() || {}); // Trading strategies → Bonus/split run-up (paper)
-    if (req.method === 'GET' && url.pathname === '/api/ml-short1') return json(res, 200, mlShort1View()); // Trading strategies → ML Short-1 (walk-forward model, paper only)
+    if (req.method === 'GET' && url.pathname === '/api/ml-short1') {
+      // the live 09:25 pick + its latest price (quote cached 1 minute)
+      const quoteFn = async (sym) => { if (!mlsQuoteCache || mlsQuoteCache.sym !== sym || Date.now() - mlsQuoteCache.at > 60_000) mlsQuoteCache = { at: Date.now(), sym, q: await quote(sym) }; return mlsQuoteCache.q; };
+      return json(res, 200, { ...mlShort1View(), live: await mlShort1LiveStatus({ quoteFn }) });
+    } // Trading strategies → ML Short-1 (walk-forward model, paper only)
     if (req.method === 'GET' && url.pathname === '/api/expiry-day-after') return json(res, 200, expiryDayAfterView()); // Trading strategies → Day after expiry (pre-registered forward test, paper only)
     if (req.method === 'GET' && url.pathname === '/api/ipo-apply') return json(res, 200, loadIpoApplyPaper() || {}); // Trading strategies → IPO apply (paper)
     if (req.method === 'GET' && url.pathname === '/api/avoid-list') return json(res, 200, avoidListView()); // Investing → Don't buy now (+ badges on the stock lists)
@@ -1312,6 +1317,23 @@ server.listen(PORT, HOST, () => {
     };
     setTimeout(snap, 20_000).unref();
     setInterval(snap, 5 * 60_000).unref();
+  }
+  // ML Short-1: take the live 09:25 pick once a trading day, between 09:30 and 09:45 IST (paper only, no orders)
+  if (process.env.ML_SHORT1_LIVE !== '0') {
+    let busy = false;
+    const mls = async () => {
+      if (busy || !mlShort1LiveDue(new Date(), isTradingDay)) return;
+      busy = true;
+      try {
+        const d = await mlShort1LivePick({});
+        if (!d.pending) notify('ML Short-1 · paper pick', `Short ${d.symbol.replace('.NS', '')} @ ₹${d.entry.toFixed(2)} · stop ₹${d.stop.toFixed(2)} · out 15:15 · paper only`);
+      } catch {
+        /* retried in 30 s until 09:45 */
+      } finally {
+        busy = false;
+      }
+    };
+    setInterval(mls, 30_000).unref();
   }
   if (!process.env.OPENROUTER_API_KEY) {
     console.log('(Ask panel needs OPENROUTER_API_KEY — market data and the option calculator work without it.)');

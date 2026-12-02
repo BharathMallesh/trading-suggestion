@@ -246,7 +246,8 @@ export async function paperUpdate({ now = new Date(), data = null, saved = loadB
     const pick = ranked.find((x) => x.bars[r.entrySlot] && x.bars[r.exitSlot]);
     if (!pick) { st.skipped = [...(st.skipped || []).filter((x) => x.date !== d), { date: d, why: 'no stock had both the 09:30 and 15:15 bars' }]; continue; }
     const tr = shortTrade(pick.bars, r);
-    st.trades.push({ date: d, symbol: pick.symbol, model: mdl.month, gapPct: pick.f[0] * 100, moveSinceOpenPct: pick.f[1] * 100, runnersUp: ranked.slice(1, 4).map((x) => x.symbol), ...tr });
+    const lv = loadLive().days[d];
+    st.trades.push({ date: d, symbol: pick.symbol, model: mdl.month, livePick: lv?.symbol || null, liveMatched: lv?.symbol ? lv.symbol === pick.symbol : null, gapPct: pick.f[0] * 100, moveSinceOpenPct: pick.f[1] * 100, runnersUp: ranked.slice(1, 4).map((x) => x.symbol), ...tr });
   }
   st.trades.sort((a, b) => a.date.localeCompare(b.date));
   st.updatedAt = now.toISOString();
@@ -259,7 +260,91 @@ export function paperSummary(st = loadPaper()) {
   return { startedAt: st.startedAt, updatedAt: st.updatedAt, summary: summarize(st.trades), trades: st.trades.slice().reverse(), skipped: st.skipped || [] };
 }
 
-export const VERDICT = 'Unproven: found by a large search on 2 Dec 2026 (backtest net t ≈ 1.5, stop chosen after seeing results). Judge on ≥ 60 live paper days (about 3 months): keep only if net > 0 after charges.';
+// ---------------------------------------------------------------- live 09:25 pick ---
+const LIVE = () => process.env.ML_SHORT1_LIVE_PATH || join(HERE, 'data', 'ml-short1-live.json');
+export const loadLive = () => readJ(LIVE()) || { days: {} };
+export const LIVE_WINDOW = { from: 9 * 60 + 30, to: 9 * 60 + 45, minStocks: 120 }; // IST minutes; ≥ 120 stocks with the 09:25 bar
+
+/** Yahoo intraday rows ({time:'YYYY-MM-DD HH:MM', open…}) → store bars ({date, ts, open…}). */
+export const toBars = (rows) => (rows || []).filter((x) => x.open > 0 && x.close > 0).map((x) => ({ date: x.time, ts: Date.parse(`${x.time.replace(' ', 'T')}:00+05:30`) / 1000, open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume || 0 }));
+
+async function pool(items, n, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; try { out[k] = await fn(items[k]); } catch { out[k] = null; } } }));
+  return out;
+}
+
+/**
+ * The live 09:25 pick: today's first 5-minute bars (fetchToday(symbol) → bars of today) on top of the saved store
+ * (earlier sessions), scored with the frozen model for today. Saved once per day; returns the saved day.
+ * Same features and z-scoring as the backtest; the evening paper record still replays the day from the store.
+ */
+export async function livePick({ now = new Date(), fetchToday, history, symbols, saved = loadBacktest(), r = RULES, force = false } = {}) {
+  const t = istNow(now);
+  const st = loadLive();
+  if (st.days[t.date] && !force) return st.days[t.date];
+  if (!saved) throw new Error('no model yet — run --backtest first');
+  const mdl = modelFor(t.date, saved);
+  if (!mdl) throw new Error('no model for today');
+  const { readStore } = await import('./collector.mjs');
+  const hist = history || ((s) => readStore(s, '5m'));
+  if (!symbols) symbols = (await import('./groww-history.mjs')).histSymbols().filter((s) => s.endsWith('.NS'));
+  if (!fetchToday) {
+    const { intraday } = await import('../market-data.mjs');
+    fetchToday = async (s) => toBars((await intraday(s, { interval: '5m', date: t.date })).rows);
+  }
+  const before = (bars) => (bars || []).filter((b) => String(b.date).slice(0, 10) < t.date);
+  const [niftyToday] = await pool(['^NSEI'], 1, fetchToday);
+  const todays = await pool(symbols, 6, fetchToday);
+  const nifty = sessions([...before(hist('^NSEI')), ...(niftyToday || [])]);
+  const rows = [];
+  symbols.forEach((s, k) => {
+    const tb = (todays[k] || []).filter((b) => String(b.date).slice(0, 10) === t.date);
+    if (!tb.length) return;
+    const x = stockRows(sessions([...before(hist(s)), ...tb]), nifty, r).find((y) => y.date === t.date);
+    if (x) rows.push({ ...x, symbol: s });
+  });
+  if (rows.length < LIVE_WINDOW.minStocks) return { date: t.date, pending: true, stocks: rows.length, why: `only ${rows.length} stocks had today's 09:25 bar yet` };
+  const ranked = zscoreDay(rows).map((x) => ({ ...x, s: score(x.z, mdl.w) })).sort((a, b) => a.s - b.s);
+  const p = ranked[0];
+  const entry = p.bars[r.entrySlot]?.open ?? p.bars[r.decisionSlot].close;
+  const day = {
+    date: t.date, at: now.toISOString(), model: mdl.month, stocks: rows.length,
+    symbol: p.symbol, entry, entryFrom: p.bars[r.entrySlot] ? '09:30 bar open' : '09:25 bar close (09:30 bar not out yet)', stop: entry * (1 + r.stopPct / 100),
+    qty: Math.max(1, Math.floor(r.notional / entry)), gapPct: p.f[0] * 100, moveSinceOpenPct: p.f[1] * 100, vsNiftyPct: p.f[2] * 100,
+    runnersUp: ranked.slice(1, 4).map((x) => ({ symbol: x.symbol, gapPct: x.f[0] * 100 })),
+  };
+  st.days[t.date] = day;
+  const keep = Object.keys(st.days).sort().slice(-120);
+  st.days = Object.fromEntries(keep.map((d) => [d, st.days[d]]));
+  writeJsonAtomic(LIVE(), st);
+  return day;
+}
+
+/** Is it time to take today's live pick (trading day, 09:30–09:45 IST, not yet taken)? */
+export function liveDue(now = new Date(), isTradingDay = () => true) {
+  const t = istNow(now);
+  return isTradingDay(t.date) && t.mins >= LIVE_WINDOW.from && t.mins <= LIVE_WINDOW.to && !loadLive().days[t.date];
+}
+
+/** Today's live pick with the latest price and open P&L (quoteFn(symbol) → {price, dayHigh}). */
+export async function liveStatus({ now = new Date(), quoteFn = null, r = RULES } = {}) {
+  const t = istNow(now);
+  const day = loadLive().days[t.date] || null;
+  const last = Object.values(loadLive().days).filter((d) => d.date < t.date).sort((a, b) => a.date.localeCompare(b.date)).slice(-10).reverse();
+  const out = { today: t.date, pick: day, recent: last, window: '09:30–09:45 IST' };
+  if (!day || !quoteFn) return out;
+  try {
+    const q = await quoteFn(day.symbol);
+    const stopped = q.dayHigh != null && q.dayHigh >= day.stop && t.mins >= LIVE_WINDOW.from; // day high may include 09:15–09:30; flagged as "maybe"
+    const px = q.price;
+    out.live = { price: px, at: q.marketTime, openPnl: (day.entry - px) * day.qty, movePct: (px / day.entry - 1) * 100, stopTouched: stopped ? 'day high is above the stop (may be from before 09:30 — the evening record decides)' : null, closeBy: '15:15' };
+  } catch { out.live = null; }
+  return out;
+}
+
+export const VERDICT ='Unproven: found by a large search on 2 Dec 2026 (backtest net t ≈ 1.5, stop chosen after seeing results). Judge on ≥ 60 live paper days (about 3 months): keep only if net > 0 after charges.';
 
 export function view() {
   const b = loadBacktest();
@@ -301,7 +386,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const s = p.summary;
       console.log(`ML Short-1 paper since ${p.startedAt}: ${s.trades} days · ${rs(s.net)}`);
       console.log(closeLine(loadPaper(), istNow().date));
-    } else console.log('Usage: node paper-bot/ml-short1.mjs --backtest | --paper');
+    } else if (process.argv.includes('--live')) {
+      const d = await livePick({ force: process.argv.includes('--force') });
+      console.log(d.pending ? `ML Short-1 live: not ready — ${d.why}` : `ML Short-1 live ${d.date}: short ${d.symbol} @ ₹${d.entry.toFixed(2)} (${d.entryFrom}), stop ₹${d.stop.toFixed(2)}, ${d.qty} shares · from ${d.stocks} stocks · next: ${d.runnersUp.map((x) => x.symbol).join(', ')}`);
+    } else console.log('Usage: node paper-bot/ml-short1.mjs --backtest | --paper | --live [--force]');
   } catch (err) {
     console.error('Error:', err.message);
     process.exit(1);

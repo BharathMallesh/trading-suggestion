@@ -112,3 +112,56 @@ test('view() lists rules, verdict and an unproven note', () => {
   assert.match(v.verdict, /Unproven/);
   assert.match(v.note, /Paper only/);
 });
+
+// ---- live 09:25 pick
+test('toBars: Yahoo intraday rows → store bars with IST timestamps', () => {
+  const b = m.toBars([{ time: '2026-12-03 09:25', open: 10, high: 11, low: 9, close: 10.5, volume: null }, { time: '2026-12-03 09:30', open: 0, high: 0, low: 0, close: 0 }]);
+  assert.equal(b.length, 1);
+  assert.equal(b[0].date, '2026-12-03 09:25');
+  assert.equal(b[0].ts, Date.parse('2026-12-03T03:55:00Z') / 1000);
+  assert.equal(b[0].volume, 0);
+});
+
+test('liveDue: only trading days, 09:30–09:45 IST, once a day', () => {
+  process.env.ML_SHORT1_LIVE_PATH = join(TMP, 'live-due.json');
+  assert.equal(m.liveDue(new Date('2026-12-03T03:59:00Z')), false); // 09:29
+  assert.equal(m.liveDue(new Date('2026-12-03T04:01:00Z')), true); // 09:31
+  assert.equal(m.liveDue(new Date('2026-12-03T04:16:00Z')), false); // 09:46
+  assert.equal(m.liveDue(new Date('2026-12-03T04:01:00Z'), () => false), false); // holiday
+});
+
+test('livePick: same pick as the evening replay; waits for enough stocks; saved once a day; liveStatus open P&L', async () => {
+  process.env.ML_SHORT1_LIVE_PATH = join(TMP, 'live.json');
+  process.env.ML_SHORT1_PAPER_PATH = join(TMP, 'live-paper.json');
+  const dates = [];
+  for (let i = 0; i < 90; i++) { const dt = new Date(Date.UTC(2026, 8, 1 + i)); if (dt.getUTCDay() % 6) dates.push(dt.toISOString().slice(0, 10)); }
+  const symbols = Array.from({ length: 25 }, (_, k) => `S${k}.NS`);
+  const full = new Map(symbols.map((s, k) => [s, dates.flatMap((d, i) => day(d, (x) => 100 + k + Math.sin(i * 1.3 + k) * 4 + (k % 3 - 1) * x * 0.02, 1000 + ((k * 37 + i * 11) % 200)))]));
+  const niftyBars = dates.flatMap((d) => day(d, (x) => 20000 + x));
+  const r = { ...m.RULES, backtestFrom: dates[0], minTrainRows: 200, paperFrom: dates.at(-1) };
+  const saved = await m.backtest({ data: { symbolsBars: full, niftyBars }, r });
+  const today = dates.at(-1);
+  const at930 = new Date(`${today}T04:01:00Z`);
+  const history = (s) => (s === '^NSEI' ? niftyBars : full.get(s)).filter((b) => b.date.slice(0, 10) < today);
+  const firstBars = (s) => (s === '^NSEI' ? niftyBars : full.get(s)).filter((b) => b.date.slice(0, 10) === today && b.date.slice(11) <= '09:30');
+  // too few stocks with the 09:25 bar → pending, nothing saved
+  const p0 = await m.livePick({ now: at930, symbols, history, saved, r: { ...r }, fetchToday: async (s) => (s === '^NSEI' || s === 'S0.NS' ? firstBars(s) : []) });
+  assert.equal(p0.pending, true);
+  assert.equal(m.loadLive().days[today], undefined);
+  const LW = m.LIVE_WINDOW.minStocks; m.LIVE_WINDOW.minStocks = 20;
+  try {
+    const p = await m.livePick({ now: at930, symbols, history, saved, r, fetchToday: async (s) => firstBars(s) });
+    assert.ok(p.symbol && p.stocks === 25);
+    assert.equal(p.entry, full.get(p.symbol).find((b) => b.date === `${today} 09:30`).open);
+    assert.ok(Math.abs(p.stop - p.entry * 1.015) < 1e-9);
+    // evening replay with the whole day gives the same stock (features use bars up to 09:25 only)
+    const pp = await m.paperUpdate({ now: new Date(`${today}T11:00:00Z`), data: { symbolsBars: full, niftyBars }, saved, r });
+    assert.equal(pp.trades[0].symbol, p.symbol);
+    assert.equal(pp.trades[0].liveMatched, true);
+    // saved once: a second call returns the saved pick without fetching
+    const again = await m.livePick({ now: at930, symbols, history, saved, r, fetchToday: async () => { throw new Error('should not fetch'); } });
+    assert.equal(again.symbol, p.symbol);
+    const st = await m.liveStatus({ now: new Date(`${today}T06:00:00Z`), quoteFn: async () => ({ price: p.entry * 0.99, dayHigh: p.entry }) });
+    assert.ok(st.live.openPnl > 0 && st.live.stopTouched === null);
+  } finally { m.LIVE_WINDOW.minStocks = LW; }
+});
