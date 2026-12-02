@@ -351,7 +351,7 @@ export const BACKTEST_ADAPTERS = {
 };
 /** The total each backtest card shows, from its own saved file (what the --build trades must add up to). */
 const CARD_TOTALS = {
-  ...Object.fromEntries(['video', 'improved', 'scanner', 'filtered'].map((v) => [`vwap|${v}`, (read) => { const d = read('intraday-5y.json'); const a = d?.vwap?.[v]; return a?.all ? { unit: '₹', trades: a.all.trades, net: a.all.total, byYear: a.byYear, at: d.at, by: `intraday-5y.json vwap.${v} (the 5-year card)` } : null; }])),
+  ...Object.fromEntries(['video', 'improved', 'scanner', 'filtered', 'strong200'].map((v) => [`vwap|${v}`, (read) => { const d = read('intraday-5y.json'); const a = d?.vwap?.[v]; return a?.all ? { unit: '₹', trades: a.all.trades, net: a.all.total, byYear: a.byYear, at: d.at, by: `intraday-5y.json vwap.${v} (the 5-year card)` } : null; }])),
   'breakfast|all': (read) => { const d = read('intraday-5y.json'); const a = d?.breakfast; return a?.all ? { unit: '₹', trades: a.all.trades, net: a.all.total, byYear: a.byYear, at: d.at, by: 'intraday-5y.json breakfast (the 5-year card)' } : null; },
   ...Object.fromEntries(['V', 'S'].map((v) => [`one-fifteen|${v}`, (read) => { const d = read('one-fifteen.json'); const a = d?.results?.[`${v}|3|reversal`]?.account; return a?.all ? { unit: '₹', trades: a.all.trades, net: a.all.totalNetRs, at: d.at, by: `one-fifteen.json results.${v}|3|reversal.account (the card)` } : null; }])),
   ...Object.fromEntries(['standard', 'deep'].map((v) => [`nifty-dip|${v}`, (read) => { const d = read('nifty-dip.json'); const a = d?.versions?.[v]?.all; return a ? { unit: '₹', trades: a.trades, net: a.totalNetRs, at: d.at, by: `nifty-dip.json versions.${v}.all (the card)` } : null; }])),
@@ -719,7 +719,7 @@ export async function buildBacktest({ log = console.log, only = null, file = joi
   };
   const p2019 = Math.floor(Date.parse('2019-01-01') / 1000);
 
-  // YouTube intraday (VWAP), the four paper versions (filtered: with its day / stock gates), and Breakfast (5 years): intraday-5y.mjs's own loop
+  // YouTube intraday (VWAP), the five paper versions (filtered and strong200: with their day / stock gates; strong200 on every STRONG top-200 stock), and Breakfast (5 years): intraday-5y.mjs's own loop
   // (intradayTrades), so the rows are built from the same candle set as the card's numbers (round 79, S-B1)
   let intra = null;
   const intraday = async () => (intra ||= await (await import('./intraday-5y.mjs')).intradayTrades({ loadCandles: candles, read: readHist, breakfast: want('breakfast') }));

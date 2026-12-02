@@ -66,6 +66,17 @@ export async function intradayTrades({ loadCandles = candles, read = readHist, b
   // YouTube intraday: the paper versions (the filtered one with its day / stock gates from closes before each session)
   let gates = null;
   for (const [key, v] of Object.entries(vp.PAPER_VARIANTS)) {
+    if (v.universe === 'strong') {
+      // the top-200 version: every stock STRONG at the last close before each session (point in time), one shared
+      // function with vwap-filtered.mjs F7 so the card, F7 and the Breakdown build agree
+      const vf = await import('./vwap-filtered.mjs');
+      if (!gates) gates = await vf.loadGates({ loadCandles, history: true });
+      const { histSymbols } = await import('./groww-history.mjs');
+      const sessions = [...new Set(read('^NSEI').map((r) => String(r.date).slice(0, 10)))].sort();
+      const r = vf.strongUniverseTrades({ read, gates, symbols: histSymbols(), sessions, rules: v.rules });
+      out.vwap[key] = { v, stocks: r.coverage.stocksWithHistory, sessions: sessions.length, trades: r.trades, coverage: r.coverage };
+      continue;
+    }
     const list = v.stocks || vp.VIDEO_STOCKS;
     const data = [];
     for (const s of list) {
@@ -108,8 +119,8 @@ export async function intraday5y({ loadCandles = candles, read = readHist, break
   const bf = await import('./breakfast.mjs');
   const got = await intradayTrades({ loadCandles, read, breakfast });
   const out = { at: new Date().toISOString(), split: SPLIT, vwap: {}, breakfast: null };
-  for (const [key, { v, stocks, sessions, trades }] of Object.entries(got.vwap)) {
-    out.vwap[key] = { label: v.label.replace(/ \(unproven\)$/, ''), stocks, sessions, ...periods(trades), beforeCosts: rupeeStats(trades.map((t) => t.gross ?? t.net)) };
+  for (const [key, { v, stocks, sessions, trades, coverage }] of Object.entries(got.vwap)) {
+    out.vwap[key] = { label: v.label.replace(/ \(unproven\)$/, ''), stocks, sessions, ...periods(trades), beforeCosts: rupeeStats(trades.map((t) => t.gross ?? t.net)), ...(coverage ? { coverage } : {}) };
   }
   if (got.breakfast) {
     const { stocks, sessions, trades } = got.breakfast;

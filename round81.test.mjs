@@ -199,7 +199,7 @@ test('paper walk: the filtered record starts on 1 Dec 2026 (no back-filled days)
   await v.paperUpdate({ loadCandles: loaderFor(session('2026-12-01')), now: new Date('2026-12-01T12:00:00Z') });
   st = JSON.parse(readFileSync(process.env.VWAP_PAPER_PATH, 'utf8'));
   assert.equal(st.trades.filter((t) => t.variant === 'filtered').length, 0);
-  assert.equal(v.closeSummary(st, '2026-12-01').length, 4);
+  assert.equal(v.closeSummary(st, '2026-12-01').length, 5); // round 83 added the top-200 version
   assert.match(v.closeSummary(st, '2026-12-01')[3], /^Filtered: no trades/);
 });
 
@@ -248,12 +248,14 @@ test('versus: trades kept / removed / added against the unfiltered version', () 
 });
 
 test('the 6 variants are fixed: F3 (main) is the paper version; periods and Breakdown wiring', () => {
-  assert.deepEqual(Object.keys(f.VARIANTS), ['F1', 'F2', 'F3', 'F4', 'F5', 'F6']);
+  // F7 (round 83) is a later check, added after F1–F6's results; F1–F6 themselves are unchanged
+  assert.deepEqual(Object.keys(f.VARIANTS), ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7']);
+  assert.ok(f.VARIANTS.F7.check && !f.VARIANTS.F7.main);
   assert.equal(f.VARIANTS.F3.rules, v.PAPER_VARIANTS.filtered.rules);
   assert.ok(f.VARIANTS.F3.main);
   assert.deepEqual(f.PERIODS.test[0], '2025-01-01');
   const bd = readFileSync(new URL('./paper-bot/breakdown.mjs', import.meta.url), 'utf8');
-  assert.match(bd, /'video', 'improved', 'scanner', 'filtered'\]\.map\(\(v\) => \[`vwap\|\$\{v\}`/);
+  assert.match(bd, /'video', 'improved', 'scanner', 'filtered', 'strong200'\]\.map\(\(v\) => \[`vwap\|\$\{v\}`/);
   const i5 = readFileSync(new URL('./paper-bot/intraday-5y.mjs', import.meta.url), 'utf8');
   assert.match(i5, /v\.gates && !gates/);
 });

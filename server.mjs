@@ -91,6 +91,7 @@ import { loadGlobalMixPaper, RESEARCH as GLOBAL_RESEARCH } from './paper-bot/glo
 import { finalist2View } from './paper-bot/finalist2.mjs';
 import { afternoonView } from './paper-bot/afternoon-trend.mjs';
 import { expiryDayAfterView } from './paper-bot/expiry-day-after.mjs';
+import { view as mlShort1View } from './paper-bot/ml-short1.mjs';
 import { tournamentView } from './paper-bot/cp-tournament.mjs';
 import { stocksView as cpStocksView } from './paper-bot/cp-stocks.mjs';
 import { loadIntraday5y } from './paper-bot/intraday-5y.mjs';
@@ -859,6 +860,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/matrix-calendar') return json(res, 200, loadMatrixCalendar() || {});
     if (req.method === 'GET' && url.pathname === '/api/lbb-swing') return json(res, 200, loadLbbPaper() || {}); // Trading strategies → Leader box breakout (paper)
     if (req.method === 'GET' && url.pathname === '/api/bonus-runup') return json(res, 200, loadBonusRunupPaper() || {}); // Trading strategies → Bonus/split run-up (paper)
+    if (req.method === 'GET' && url.pathname === '/api/ml-short1') return json(res, 200, mlShort1View()); // Trading strategies → ML Short-1 (walk-forward model, paper only)
     if (req.method === 'GET' && url.pathname === '/api/expiry-day-after') return json(res, 200, expiryDayAfterView()); // Trading strategies → Day after expiry (pre-registered forward test, paper only)
     if (req.method === 'GET' && url.pathname === '/api/ipo-apply') return json(res, 200, loadIpoApplyPaper() || {}); // Trading strategies → IPO apply (paper)
     if (req.method === 'GET' && url.pathname === '/api/avoid-list') return json(res, 200, avoidListView()); // Investing → Don't buy now (+ badges on the stock lists)

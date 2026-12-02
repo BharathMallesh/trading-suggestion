@@ -31,7 +31,7 @@ import { orderCharges } from './costs.mjs';
 import { EVAL_UNIVERSE, VIDEO_STOCKS } from './config.mjs';
 import { mapLimit, writeJsonAtomic, badRequest } from '../util.mjs';
 import { historyCandles } from './collector.mjs';
-import { isTradingDay } from './market-calendar.mjs';
+import { isTradingDay, tradingDaysBetween } from './market-calendar.mjs';
 
 const SAVED = () => process.env.VWAP_PULLBACK_PATH || join(dirname(fileURLToPath(import.meta.url)), 'data', 'vwap-pullback.json');
 export { VIDEO_STOCKS };
@@ -546,7 +546,41 @@ export const PAPER_VARIANTS = {
   // the improved rules, only on "Trade today?" GO days, buys only, only in Up/Down STRONG stocks — both decided from
   // closes BEFORE the open (vwap-filtered.mjs). Failed its 5-year test; tracked on paper as asked, NOT proven.
   filtered: { label: 'Filtered: GO days + STRONG stocks, buys only — improved rules (unproven)', rules: { ...RULES, ...FILTERS.dailyTrend, ...FILTERS.stop3atr, longOnly: true, goodDay: true, goodStock: true }, gates: true, startedAt: '2026-12-01' },
+  // 2 Dec 2026 (user): the filtered rules unchanged (improved rules, buys only, GO days only, STRONG only; 2 trades a day,
+  // 1 per stock, ₹1,000 risk), but on EVERY NIFTY top-200 stock labelled STRONG at the last close before the session
+  // instead of the video's 4. The list changes daily (vwap-filtered.mjs gates.strong). A STRONG stock with no 5-minute
+  // bars that day is listed as "no intraday data" and never traded. 5-year check: vwap-filtered.mjs F7. Starts 3 Dec.
+  strong200: { label: 'Filtered: GO days + STRONG stocks (top 200) — buys only, improved rules (unproven)', rules: { ...RULES, ...FILTERS.dailyTrend, ...FILTERS.stop3atr, longOnly: true, goodDay: true, goodStock: true }, gates: true, universe: 'strong', startedAt: '2026-12-03' },
 };
+/**
+ * The stocks a version trades: its own list, or (universe 'strong') every stock STRONG before any of `dates` — the
+ * goodStock gate then keeps each day to that day's list. No gates → no STRONG list → no stocks.
+ */
+export function stocksFor(v, gates, dates, fallback = VIDEO_STOCKS) {
+  if (v.universe !== 'strong') return v.stocks || fallback;
+  if (!gates?.strong) return [];
+  return [...new Set(dates.flatMap((d) => gates.strong(d)))].sort();
+}
+/** For a STRONG-universe session: which of that day's STRONG stocks have 5-minute bars (no bars = "no intraday data"). */
+export function strongCoverage(gates, date, rowsBySymbol) {
+  const strong = gates?.strong ? gates.strong(date) : [];
+  const has = (s) => (rowsBySymbol.get(s) || []).some((r) => String(r.date).startsWith(date));
+  return { strong: strong.map((s) => s.replace(/\.NS$/, '')), withData: strong.filter(has).map((s) => s.replace(/\.NS$/, '')), noData: strong.filter((s) => !has(s)).map((s) => s.replace(/\.NS$/, '')) };
+}
+// the daily trend changes once a day: for the top-200 version's extra stocks, one Yahoo daily request per stock per day
+const dailyCache = new Map();
+async function dailyOnce(loadCandles, s, istDate) {
+  if (loadCandles !== candles) return dailyContext(loadCandles, s);
+  const k = `${s}|${istDate}`;
+  if (dailyCache.has(k)) return dailyCache.get(k);
+  const d = await dailyContext(loadCandles, s);
+  if (!(d instanceof Map)) {
+    if (dailyCache.size > 600) dailyCache.clear();
+    dailyCache.set(k, d); // failures (an empty Map) are not kept: tried again next time
+  }
+  return d;
+}
+const CLASSIC = new Set([...VIDEO_STOCKS, ...EVAL_UNIVERSE]);
 /** Day / stock gates for the "filtered" version (null when not available: then it takes no trades). */
 async function gatesFor(loadCandles, now, given) {
   if (given !== undefined) return given;
@@ -567,13 +601,16 @@ export async function paperUpdate({ loadCandles = candles, now = new Date(), gat
   const lastComplete = t.mins >= 15 * 60 + 35 ? t.date : null; // today counts only after the close
   const p1 = Math.floor(now.getTime() / 1000) - 14 * 86400;
   const data = [];
-  const symbols = [...new Set([...st.stocks, ...Object.values(PAPER_VARIANTS).flatMap((v) => v.stocks || [])])];
+  // the top-200 version: every stock STRONG before any recorded session in the window (from its start date on)
+  const windowDays = tradingDaysBetween(new Date(p1 * 1000 + 19800_000).toISOString().slice(0, 10), t.date).filter((d) => d < t.date || d === lastComplete);
+  const listOf = Object.fromEntries(Object.entries(PAPER_VARIANTS).map(([k, v]) => [k, stocksFor(v, g, windowDays.filter((d) => d >= (v.startedAt || '')), st.stocks)]));
+  const symbols = [...new Set([...st.stocks, ...Object.values(listOf).flat()])];
   for (const s of symbols) {
     try {
       const rows = (await loadCandles(s, { period1: p1, interval: '5m' })).filter((r) => r.close > 0 && r.high > 0);
-      data.push({ s, rows, daily: await dailyContext(loadCandles, s) });
+      data.push({ s, rows, daily: CLASSIC.has(s) ? await dailyContext(loadCandles, s) : await dailyOnce(loadCandles, s, t.date) });
     } catch {
-      /* skip a stock with no data today */
+      /* no data: a STRONG stock without bars is listed as "no intraday data" below, never guessed */
     }
   }
   let added = 0;
@@ -581,9 +618,18 @@ export async function paperUpdate({ loadCandles = candles, now = new Date(), gat
   const rowsBySymbol = new Map(data.map((x) => [x.s, x.rows]));
   st.revisedOnly ||= []; // signals that appeared only in candles Yahoo revised after the close
   for (const [key, v] of Object.entries(PAPER_VARIANTS)) {
-    const list = v.stocks || st.stocks;
+    const list = listOf[key];
     const all = data.filter((x) => list.includes(x.s)).flatMap(({ s, rows, daily }) => backtestStock(s, rows, v.rules, ctxOf(v, daily, g)));
     const from = v.startedAt && v.startedAt > st.startedAt ? v.startedAt : st.startedAt; // a version added later starts then
+    if (v.universe === 'strong' && g?.morning) {
+      // each recorded session's morning check: GO level, the STRONG list and which of them had 5-minute bars
+      st.universeDays ||= {};
+      const days = (st.universeDays[key] ||= {});
+      for (const d of windowDays.filter((x) => x >= from)) {
+        const m = g.morning(d, []);
+        days[d] = { level: m.level, levelAsOf: m.levelAsOf, labelsAsOf: m.labelsAsOf, ...strongCoverage(g, d, rowsBySymbol) };
+      }
+    }
     const allPerDay = all.filter((x) => x.date >= from && (x.date < t.date || x.date === lastComplete));
     // every completed day in the data window is (re)built under the live-first rule
     const days = [...new Set([...allPerDay.map((x) => x.date), ...Object.keys(seen.days || {}).filter((d) => d >= from && (d < t.date || d === lastComplete) && rowsBySymbol.size && [...rowsBySymbol.values()].some((rows) => rows.some((r) => String(r.date).startsWith(d))))])].sort();
@@ -593,7 +639,7 @@ export async function paperUpdate({ loadCandles = candles, now = new Date(), gat
       const { trades, revisedOnly } = liveFirstDay({ date: d, variant: key, recomputed, recorded: before0, seen, rowsBySymbol: new Map([...rowsBySymbol].filter(([s]) => list.includes(s))), rules: v.rules });
       const before = st.trades.filter((y) => (y.variant || 'video') === key && y.date === d);
       // a recorded day is rebuilt only when it had live snapshots; others stay as recorded
-      if (before.length && !seen.days?.[d]) continue;
+      if (before.length && !snapped(seen, d, key)) continue;
       if (!trades.length && before.length && !recomputed.length) continue; // candles no longer available
       st.trades = st.trades.filter((y) => !((y.variant || 'video') === key && y.date === d));
       st.trades.push(...trades.map((x) => ({ ...x, variant: key })));
@@ -679,7 +725,7 @@ export function trustMeter(sum) {
 export function closeSummary(st, date) {
   return Object.entries(PAPER_VARIANTS).map(([k, v]) => {
     const tr = (st?.trades || []).filter((x) => (x.variant || 'video') === k && x.date === date);
-    const short = { video: 'Video rules', improved: 'Improved', scanner: 'Scanner', filtered: 'Filtered' }[k] || v.label;
+    const short = { video: 'Video rules', improved: 'Improved', scanner: 'Scanner', filtered: 'Filtered', strong200: 'Filtered top 200' }[k] || v.label;
     if (!tr.length) return `${short}: no trades`;
     const net = tr.reduce((a, x) => a + x.net, 0);
     return `${short}: ${tr.length} trade${tr.length > 1 ? 's' : ''} ${net >= 0 ? '+' : '−'}₹${Math.abs(Math.round(net)).toLocaleString('en-IN')} (${tr.map((x) => `${x.symbol.replace('.NS', '')} ${x.reason}`).join(', ')})`;
@@ -694,12 +740,16 @@ export function closeSummary(st, date) {
 export async function todaySignals({ loadCandles = candles, now = new Date(), sizing = null, oddsLookup = null, gates } = {}) {
   const t = istNow(now);
   const p1 = Math.floor(now.getTime() / 1000) - 8 * 86400;
-  const symbols = [...new Set([...VIDEO_STOCKS, ...Object.values(PAPER_VARIANTS).flatMap((v) => v.stocks || [])])];
+  const g = await gatesFor(loadCandles, now, gates);
+  // the top-200 version: today's STRONG stocks and the last session's (the latest candles may still be yesterday's)
+  const near = [...new Set([t.date, ...tradingDaysBetween(new Date(p1 * 1000 + 19800_000).toISOString().slice(0, 10), t.date).slice(-2)])].filter(isTradingDay);
+  const strongNear = Object.values(PAPER_VARIANTS).flatMap((v) => (v.universe === 'strong' ? stocksFor(v, g, near) : []));
+  const symbols = [...new Set([...VIDEO_STOCKS, ...Object.values(PAPER_VARIANTS).flatMap((v) => v.stocks || []), ...strongNear])];
   const data = (await mapLimit(symbols, 4, async (s) => {
     try {
       // only whole 5-minute candles: Yahoo's still-forming candle (e.g. 12:07) is dropped
       const rows = (await loadCandles(s, { period1: p1, interval: '5m' })).filter((r) => r.close > 0 && r.high > 0 && Number(hhmm(r).slice(3)) % 5 === 0);
-      return rows.length ? { s, rows, daily: await dailyContext(loadCandles, s) } : null;
+      return rows.length ? { s, rows, daily: CLASSIC.has(s) ? await dailyContext(loadCandles, s) : await dailyOnce(loadCandles, s, t.date) } : null;
     } catch {
       return null;
     }
@@ -715,20 +765,20 @@ export async function todaySignals({ loadCandles = candles, now = new Date(), si
     const trend = b.ma == null ? 'unknown' : b.close > b.ma && b.close > b.vwap ? 'up' : b.close < b.ma && b.close < b.vwap ? 'down' : 'mixed';
     const dt = daily.get(date);
     return {
-      symbol: s, video: VIDEO_STOCKS.includes(s), time: hhmm(b), price: b.close, ma: b.ma ?? null, vwap: b.vwap, trend,
+      symbol: s, video: VIDEO_STOCKS.includes(s), strong: strongNear.includes(s), time: hhmm(b), price: b.close, ma: b.ma ?? null, vwap: b.vwap, trend,
       dailyTrend: dt ? (dt.aboveAvg20 ? 'up' : 'down') : null, gapPct: info.gapPct ?? null,
       inPlay: info.gapPct != null && Math.abs(info.gapPct) >= FILTERS.morningGap.morningGapPct,
     };
   }).filter(Boolean);
   const variants = {};
   const seen = loadSeen();
-  const g = await gatesFor(loadCandles, now, gates);
   // the filtered version's morning check for this session: the "Trade today?" level and the STRONG stocks, both from closes before the open
   const filter = g?.morning ? g.morning(date, VIDEO_STOCKS) : null;
   // before today's first candle (e.g. 08:30) the latest candles are yesterday's: also show today's check
   const upcoming = g?.morning && isTradingDay(t.date) && t.date > date ? g.morning(t.date, VIDEO_STOCKS) : null;
+  const rowsBySymbol = new Map(data.map((x) => [x.s, x.rows]));
   for (const [k, v] of Object.entries(PAPER_VARIANTS)) {
-    const list = v.stocks || VIDEO_STOCKS;
+    const list = stocksFor(v, g, [date]);
     const rules = sizing ? { ...v.rules, riskRs: sizing.riskRs, capital: sizing.capital } : v.rules;
     const all = data.filter((x) => list.includes(x.s)).flatMap(({ s, rows, daily }) => backtestStock(s, rows, rules, ctxOf(v, daily, g)));
     const current = accountTrades(all, v.rules.maxPerDay).filter((x) => x.date === date);
@@ -736,7 +786,7 @@ export async function todaySignals({ loadCandles = candles, now = new Date(), si
     // candles); a not-yet-seen trade counts as new only if it appeared after the latest snapshot
     let shown = current;
     let revisedOnly = [];
-    if (seen.days?.[date]) {
+    if (snapped(seen, date, k)) {
       const sized = sizing ? { ...seen, keys: Object.fromEntries(Object.entries(seen.keys || {}).map(([key, val]) => [key, val.trade ? { ...val, trade: { ...val.trade, qty: null } } : val])) } : seen;
       const r = liveFirstDay({ date, variant: k, recomputed: current, seen: sized, rowsBySymbol: new Map(data.filter((x) => list.includes(x.s)).map((x) => [x.s, x.rows])), rules });
       const lastSnap = seen.lastSnap?.[date] || null;
@@ -750,7 +800,17 @@ export async function todaySignals({ loadCandles = candles, now = new Date(), si
     }
     const trades = shown.map((x) => ({ ...x, open: x.reason === 'close' && live, odds: oddsLookup ? oddsLookup(x) : null }));
     variants[k] = { label: v.label, trades, revisedOnly, netRs: trades.reduce((a, x) => a + x.net, 0), slotsLeft: Math.max(0, v.rules.maxPerDay - trades.length), stocks: list.length };
-    if (v.gates) {
+    if (v.gates && v.universe === 'strong') {
+      // the top-200 version: this session's level, its STRONG list and which of those have 5-minute bars
+      const m = g?.morning ? g.morning(date, []) : null;
+      const cov = m ? strongCoverage(g, date, rowsBySymbol) : null;
+      const off = !m ? 'The day / stock check is not available right now, so this version takes no trades.'
+        : m.level !== 'go' ? 'No trades today: not a good day.'
+          : !cov.strong.length ? 'No trades today: no stock in the top 200 is STRONG.'
+            : !cov.withData.length ? 'No trades today: none of the STRONG stocks has 5-minute data.' : null;
+      const up = upcoming ? { ...g.morning(t.date, []), ...strongCoverage(g, t.date, new Map()), withData: null, noData: null } : null;
+      Object.assign(variants[k], { gated: true, universe: 'strong', filter: m ? { ...m, ...cov } : null, upcoming: up, off, recordFrom: v.startedAt || null, slotsLeft: off ? 0 : variants[k].slotsLeft });
+    } else if (v.gates) {
       const off = !filter ? 'The day / stock check is not available right now, so this version takes no trades.'
         : filter.level !== 'go' ? 'No trades today: not a good day.'
           : !filter.qualifying.length ? 'No trades today: none of the 4 stocks is STRONG.' : null;
@@ -779,6 +839,11 @@ const addMinutes = (hm, n) => {
 // each recorded trade is then marked seenLive true / false (null = no snapshots that day).
 const SEEN = () => process.env.VWAP_SEEN_PATH || join(dirname(fileURLToPath(import.meta.url)), 'data', 'vwap-live-seen.json');
 const seenKey = (date, variant, t) => `${date}|${variant}|${t.symbol}|${t.side}`;
+// versions the snapshots covered that day: a server still running older code does not snapshot a newly added version,
+// and "no snapshot of it" must not turn its trades into "revised only" (round 83). Days saved before this list existed
+// covered the first four versions.
+const LEGACY_SNAPPED = ['video', 'improved', 'scanner', 'filtered'];
+export const snapped = (seen, date, variant) => !!seen.days?.[date] && (seen.variantsSeen?.[date] || LEGACY_SNAPPED).includes(variant);
 export function loadSeen() {
   try {
     return existsSync(SEEN()) ? JSON.parse(readFileSync(SEEN(), 'utf8')) : { days: {}, keys: {} };
@@ -792,6 +857,10 @@ export function noteLiveSeen(sig, now = new Date()) {
   const st = loadSeen();
   st.days[sig.date] = (st.days[sig.date] || 0) + 1;
   st.lastSnap = { ...(st.lastSnap || {}), [sig.date]: sig.lastBar || null }; // latest candle seen in a snapshot
+  // which versions this snapshot covered; a version first covered mid-session counts from the next session
+  st.variantsSeen ||= {};
+  const had = st.days[sig.date] > 1 ? (st.variantsSeen[sig.date] || LEGACY_SNAPPED) : null;
+  st.variantsSeen[sig.date] = had ? had.filter((k) => k in (sig.variants || {})) : Object.keys(sig.variants || {});
   let added = 0;
   for (const [k, v] of Object.entries(sig.variants || {})) {
     for (const t of v.trades || []) {
@@ -808,6 +877,7 @@ export function noteLiveSeen(sig, now = new Date()) {
   const cutoff = new Date(now.getTime() - 120 * 86400000).toISOString().slice(0, 10);
   for (const d of Object.keys(st.days)) if (d < cutoff) delete st.days[d];
   for (const d of Object.keys(st.lastSnap || {})) if (d < cutoff) delete st.lastSnap[d];
+  for (const d of Object.keys(st.variantsSeen || {})) if (d < cutoff) delete st.variantsSeen[d];
   for (const key of Object.keys(st.keys)) if (key.slice(0, 10) < cutoff) delete st.keys[key];
   writeJsonAtomic(SEEN(), st);
   return added;
@@ -863,7 +933,7 @@ export function rebuildFromLive(detail, rows, date, rules = RULES) {
  * A trade already in the record (`recorded`) that was seen live is never dropped.
  */
 export function liveFirstDay({ date, variant, recomputed, recorded = [], seen = loadSeen(), rowsBySymbol = new Map(), rules = RULES }) {
-  if (!seen.days?.[date]) return { trades: recomputed.map((x) => ({ ...x, seenLive: null })), revisedOnly: [] };
+  if (!snapped(seen, date, variant)) return { trades: recomputed.map((x) => ({ ...x, seenLive: null })), revisedOnly: [] };
   const prefix = `${date}|${variant}|`;
   const live = Object.entries(seen.keys || {}).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => {
     const [, , symbol, side] = k.split('|');
@@ -888,7 +958,7 @@ export function liveFirstDay({ date, variant, recomputed, recorded = [], seen = 
 
 /** true = visible live, false = only after the close, null = no live snapshots that day. */
 export function seenLiveFor(t, seen = loadSeen()) {
-  if (!seen.days?.[t.date]) return null;
+  if (!snapped(seen, t.date, t.variant || 'video')) return null;
   return !!seen.keys?.[seenKey(t.date, t.variant || 'video', t)];
 }
 
@@ -903,7 +973,7 @@ export function paperSummary(st = loadPaper(), sizing = null) {
     return [k, { label: v.label, ...sum, trust: trustMeter(sum), live, ...(sizing ? { yours: summarise(resizeTrades(mine, sizing)) } : {}) }];
   }));
   const rebuilt = st.trades.filter((x) => x.rebuiltFromLive).length;
-  return { startedAt: st.startedAt, updatedAt: st.updatedAt, summary: byVariant.video, byVariant, trades: st.trades.slice(-20).reverse(), revisedOnly: (st.revisedOnly || []).slice(-20).reverse(), rebuilt, filteredFrom: PAPER_VARIANTS.filtered.startedAt };
+  return { startedAt: st.startedAt, updatedAt: st.updatedAt, summary: byVariant.video, byVariant, trades: st.trades.slice(-20).reverse(), revisedOnly: (st.revisedOnly || []).slice(-20).reverse(), rebuilt, filteredFrom: PAPER_VARIANTS.filtered.startedAt, strongFrom: PAPER_VARIANTS.strong200.startedAt, universeDays: st.universeDays?.strong200 || {} };
 }
 
 export function loadImprove() {

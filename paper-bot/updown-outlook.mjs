@@ -258,6 +258,47 @@ export async function updownUpdate({ table = false, loadCandles = candles, now =
   return live;
 }
 
+/** Up/Down labels point-in-time: for each NSE session from `from`, every top-200 stock's label (the card's own rule). */
+export function labelHistory(series, uni, { from = '2019-06-01' } = {}) {
+  const cross = new Map();
+  for (const [sym, rows] of series) {
+    if (isEtf(sym) || rows.length < 260) continue;
+    const c = rows.map((r) => r.close);
+    for (let i = 259; i < rows.length; i++) {
+      const d = rows[i].date;
+      if (d < from || !uni.get(d.slice(0, 7))?.has(sym)) continue;
+      const f = features(c, i);
+      if (f) (cross.get(d) || cross.set(d, []).get(d)).push({ sym, f });
+    }
+  }
+  const byDate = new Map();
+  for (const [d, arr] of cross) {
+    const sorted = arr.map((x) => x.f.mom).sort((a, b) => a - b);
+    byDate.set(d, new Map(arr.map((x) => [x.sym, labelOf(x.f, percentile(sorted, x.f.mom, { member: true }))])));
+  }
+  return { dates: [...byDate.keys()].sort(), byDate };
+}
+
+/**
+ * Every stock STRONG at any of the last `days` NSE closes saved (Yahoo form, "BHEL.NS"), from the same point-in-time
+ * labels as the VWAP top-200 version (vwap-filtered.mjs). Reads only the saved NSE files: no network request.
+ * Used by the collector to add those stocks' 5-minute bars to the store.
+ */
+export async function recentStrong({ days = 5, now = new Date() } = {}) {
+  const { loadSeries, pointInTimeUniverse } = await import('./bhav-history.mjs');
+  const today = new Date(now.getTime() + 19800_000);
+  const months = [];
+  for (let k = 16; k >= 0; k--) {
+    const t = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - k, 1));
+    months.push(t.toISOString().slice(0, 7));
+  }
+  const ser = loadSeries({ months });
+  const from = new Date(today.getTime() - 40 * 86400000).toISOString().slice(0, 10);
+  const h = labelHistory(ser, pointInTimeUniverse(ser), { from });
+  const last = h.dates.slice(-days);
+  return { asOf: last.at(-1) || null, symbols: [...new Set(last.flatMap((d) => [...h.byDate.get(d)].filter(([, l]) => l === 'strong').map(([s]) => `${s}.NS`)))].sort() };
+}
+
 /** The outlook for one stock: from today's list, or computed from Yahoo daily candles against today's momentum spread. */
 export async function outlookFor(symbol, { loadCandles = candles, live = loadUpdownLive(), table = loadUpdownTable() } = {}) {
   const sym = String(symbol).trim().toUpperCase().replace(/\.NS$/, '');

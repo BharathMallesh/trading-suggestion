@@ -31,8 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { candles } from '../market-data.mjs';
 import { writeJsonAtomic } from '../util.mjs';
 import { signsAt, levelOf, SIGNS, KINDS, nextTradingDay } from './trade-today.mjs';
-import { features, labelOf, percentile } from './updown-outlook.mjs';
-import { isEtf } from './momentum.mjs';
+import { labelHistory } from './updown-outlook.mjs';
 import { isTradingDay } from './market-calendar.mjs';
 import * as vp from './vwap-pullback.mjs';
 
@@ -64,6 +63,10 @@ export const VARIANTS = {
   F4: { label: 'Both, on the scanner\'s 20 stocks (improved)', rules: { ...IMPROVED, ...BOTH }, stocks: SCANNER, base: 'improved20' },
   F5: { label: 'Both, video rules (4 stocks)', rules: { ...vp.RULES, ...BOTH }, stocks: vp.VIDEO_STOCKS, base: 'video' },
   F6: { label: 'Both, video rules, 20 stocks', rules: { ...vp.RULES, ...BOTH }, stocks: SCANNER, base: 'video20' },
+  // Added 2 Dec 2026, AFTER F1–F6's results were known (the user asked for a 5th paper version): a CHECK, not a new
+  // pass/fail search. Same rules and account limits as F3 (2 a day, 1 per stock, ₹1,000 risk); the universe is every
+  // stock STRONG in the point-in-time top 200 at the last close before the session (not the video's 4 stocks).
+  F7: { label: 'Both, every STRONG stock in the top 200 (improved) — check, added after F1–F6', rules: vp.PAPER_VARIANTS.strong200.rules, universe: 'strong', base: null, check: true },
 };
 
 // ------------------------------------------------------------------------------- gates ---
@@ -100,28 +103,21 @@ export function dayGate(niftyRows, vixRows) {
   return { at, level: (d) => at(d).level, goodDay: (d) => at(d).level === 'go' };
 }
 
-/** Up/Down labels point-in-time: for each NSE session from `from`, every top-200 stock's label (the card's own rule). */
-export function labelHistory(series, uni, { from = '2019-06-01' } = {}) {
-  const cross = new Map();
-  for (const [sym, rows] of series) {
-    if (isEtf(sym) || rows.length < 260) continue;
-    const c = rows.map((r) => r.close);
-    for (let i = 259; i < rows.length; i++) {
-      const d = rows[i].date;
-      if (d < from || !uni.get(d.slice(0, 7))?.has(sym)) continue;
-      const f = features(c, i);
-      if (f) (cross.get(d) || cross.set(d, []).get(d)).push({ sym, f });
-    }
-  }
-  const byDate = new Map();
-  for (const [d, arr] of cross) {
-    const sorted = arr.map((x) => x.f.mom).sort((a, b) => a - b);
-    byDate.set(d, new Map(arr.map((x) => [x.sym, labelOf(x.f, percentile(sorted, x.f.mom, { member: true }))])));
-  }
-  return { dates: [...byDate.keys()].sort(), byDate };
-}
+// labelHistory (Up/Down labels point in time) lives in updown-outlook.mjs, so the collector can use it without an import cycle
+export { labelHistory };
 
 const bare = (s) => String(s).replace(/\.NS$/, '');
+/** The stocks STRONG at the last close before session d, Yahoo form ("BHEL.NS"), sorted. */
+export const strongBefore = (stock, d) => [...stock.before(d).labels].filter(([, l]) => l === 'strong').map(([s]) => `${s}.NS`).sort();
+const prevTradingDay = (d) => {
+  let t = Date.parse(`${d}T00:00:00Z`);
+  for (let k = 0; k < 15; k++) {
+    t -= 86400000;
+    const x = new Date(t).toISOString().slice(0, 10);
+    if (isTradingDay(x)) return x;
+  }
+  return null;
+};
 /** Good-stock gate: STRONG at the last NSE session strictly before d. */
 export function stockGate(hist) {
   const before = (d) => {
@@ -197,6 +193,8 @@ export async function loadGates({ loadCandles = candles, now = new Date(), histo
   const value = {
     day, stock, series: history ? ser : null,
     goodDay: day.goodDay, goodStock: stock.goodStock,
+    /** Every stock STRONG at the last close before session d ("SYM.NS"): the top-200 version's universe that day. */
+    strong: (d) => strongBefore(stock, d),
     /** The morning check for a session: level, signs and which of `stocks` are STRONG (all from closes before it). */
     morning(date, stocks = vp.VIDEO_STOCKS) {
       const a = day.at(date);
@@ -205,7 +203,9 @@ export async function loadGates({ loadCandles = candles, now = new Date(), histo
       const strongAll = [...b.labels].filter(([, l]) => l === 'strong').map(([s]) => s).sort();
       return {
         session: date, level: a.level, levelAsOf: a.asOf, signs: a.signs.map((k) => SIGNS[k]), good: a.level === 'go',
-        labelsAsOf: b.asOf, labels, qualifying: stocks.filter((s) => b.labels.get(bare(s)) === 'strong').map(bare), strongCount: strongAll.length,
+        labelsAsOf: b.asOf, labels, qualifying: stocks.filter((s) => b.labels.get(bare(s)) === 'strong').map(bare), strongCount: strongAll.length, strong: strongAll,
+        // the labels should come from the session just before; an older date = NSE's file for that day is not saved yet
+        prevSession: prevTradingDay(date), labelsStale: !!(b.asOf && prevTradingDay(date) && b.asOf < prevTradingDay(date)),
       };
     },
   };
@@ -274,6 +274,42 @@ export function judge(trades, { from, to }) {
 }
 
 // ---------------------------------------------------------------------------- backtest ---
+/**
+ * The top-200 version on the saved 5-minute history (F7 here, "strong200" in the 5-year card and the Breakdown build — one
+ * function, so all three agree): the filtered rules on every stock STRONG at the last close before each session, GO days
+ * only, buys only, then the account limit (2 a day; 1 per stock is backtestStock's own rule). The daily-trend rule uses the
+ * NSE daily closes the labels come from (no Yahoo request per stock). A STRONG stock with no saved 5-minute bars that day
+ * takes no trade and is counted under "no intraday data" — prices are never guessed.
+ * @param {{ read: Function, gates: object, symbols: string[], sessions: string[], rules?: object, series?: Map }} o
+ */
+export function strongUniverseTrades({ read, gates, symbols, sessions, rules = vp.PAPER_VARIANTS.strong200.rules, series = gates.series }) {
+  const have = new Set(symbols);
+  const goDays = sessions.filter((d) => gates.goodDay(d));
+  const want = new Map(); // symbol → GO sessions it was STRONG on
+  for (const d of goDays) for (const s of gates.strong(d)) (want.get(s) || want.set(s, []).get(s)).push(d);
+  const trades = [];
+  const cov = { goDays: goDays.length, strongStockDays: 0, withData: 0, noHistory: 0, noBars: 0, missing: {} };
+  for (const [s, days] of [...want].sort(([a], [b]) => a.localeCompare(b))) {
+    cov.strongStockDays += days.length;
+    if (!have.has(s)) {
+      cov.noHistory += days.length;
+      cov.missing[bare(s)] = days.length;
+      continue;
+    }
+    const rows = read(s).filter((r) => r.close > 0 && r.high > 0);
+    const got = new Set(rows.map((r) => String(r.date).slice(0, 10)));
+    const n = days.filter((d) => got.has(d)).length;
+    cov.withData += n;
+    cov.noBars += days.length - n;
+    if (!n) continue;
+    const daily = vp.dailyTrendLookup(series?.get(bare(s)) || []);
+    trades.push(...vp.backtestStock(s, rows, rules, { goodDay: gates.goodDay, goodStock: gates.goodStock, daily }));
+  }
+  cov.stocks = want.size;
+  cov.stocksWithHistory = [...want.keys()].filter((s) => have.has(s)).length;
+  return { trades: vp.accountTrades(trades, rules.maxPerDay), coverage: cov };
+}
+
 /** Trades of one rule set on a stock list (account limit applied), on the saved 5-minute history. */
 export function runRules(data, rules, stocks, ctx) {
   const list = data.filter((x) => stocks.includes(x.s));
@@ -306,11 +342,24 @@ export async function filteredBacktest({ loadCandles = candles, read = null, gat
   for (const [k, b] of Object.entries(BASES)) out.bases[k] = { label: b.label, ...judge(base[k], { from, to }) };
   const tradesOf = {};
   for (const [k, v] of Object.entries(VARIANTS)) {
-    const tr = runRules(data, v.rules, v.stocks, ctx);
+    let tr;
+    let coverage = null;
+    if (v.universe === 'strong') {
+      if (!g.series) throw new Error('F7 needs the NSE daily history (loadGates history: true)');
+      const { histSymbols } = await import('./groww-history.mjs');
+      ({ trades: tr, coverage } = strongUniverseTrades({ read: rd, gates: g, symbols: histSymbols(), sessions: [...new Set(rd('^NSEI').map((r) => String(r.date).slice(0, 10)))].sort(), rules: v.rules })); // same sessions as intraday-5y.mjs
+    } else tr = runRules(data, v.rules, v.stocks, ctx);
     tradesOf[k] = tr;
-    const per = Object.fromEntries([...Object.entries(PERIODS), ['all', ['0000', '9999']]].map(([p, r]) => [p, versus(tr.filter((t) => inPeriod(t, r)), base[v.base].filter((t) => inPeriod(t, r)))]));
-    out.variants[k] = { label: v.label, main: !!v.main, base: v.base, ...judge(tr, { from, to }), versus: per };
+    const per = v.base ? Object.fromEntries([...Object.entries(PERIODS), ['all', ['0000', '9999']]].map(([p, r]) => [p, versus(tr.filter((t) => inPeriod(t, r)), base[v.base].filter((t) => inPeriod(t, r)))])) : null;
+    out.variants[k] = { label: v.label, main: !!v.main, check: !!v.check, base: v.base, ...judge(tr, { from, to }), versus: per, ...(coverage ? { coverage } : {}) };
     log(`${k}: ${tr.length} trades`);
+  }
+  // F7 (the top-200 paper version): a check added after F1–F6, so it is described, not used to pick anything
+  const f7 = out.variants.F7;
+  if (f7) {
+    const per = Object.entries(f7.per).map(([p, b]) => `${{ build: '2020–22', check: '2023–24', test: '2025 →' }[p]} ${b.total >= 0 ? '+' : '−'}₹${Math.abs(Math.round(b.total)).toLocaleString('en-IN')}`).join(', ');
+    out.f7Verdict = `Check (added after F1–F6, not a new search): the same rules on every STRONG top-200 stock ${f7.works ? 'cleared' : 'did not clear'} the bar set for F3 — ${f7.all.trades} trades, ${per}; ${f7.all.noBest10 > 0 ? 'still' : 'not'} in profit without its best 10 trades. ${f7.works ? 'Even so it was not pre-registered: paper only.' : 'A wider stock list did not fix the filtered rules.'} ${f7.coverage ? `${f7.coverage.withData} of ${f7.coverage.strongStockDays} STRONG stock-days on GO days had saved 5-minute bars; the rest are stocks with no Groww 5-minute history (none of them is in today's NIFTY 200 list: they left it or were renamed), so those days are missing — survivorship that could flatter or hide results.` : ''}`;
+    out.f7Trades = tradesOf.F7.map((t) => ({ date: t.date, time: t.time, symbol: t.symbol, side: t.side, entry: t.entry, stop: t.stop, target: t.target, exit: t.exit, qty: t.qty, reason: t.reason, gross: t.gross, charges: t.charges, net: t.net }));
   }
   // check only: the main version with the 20/50-day uptrend in place of STRONG
   if (g.series) {
@@ -351,6 +400,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       for (const [k, v] of Object.entries(r.variants)) line(`${k} ${v.label}`, v);
       if (r.standIn) line(r.standIn.label, r.standIn);
       console.log(r.verdict);
+      if (r.f7Verdict) console.log(r.f7Verdict);
+      const c = r.variants.F7?.coverage;
+      if (c) console.log(`F7 coverage: ${c.stocks} stocks were STRONG on a GO day (${c.stocksWithHistory} with Groww history) · ${c.strongStockDays} STRONG stock-days on ${c.goDays} GO days · with 5-minute bars ${c.withData} · no saved history ${c.noHistory} · no bars that day ${c.noBars}`);
     } else {
       const now = new Date();
       const g = await loadGates({ now });
@@ -364,6 +416,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       };
       show(isTradingDay(today) ? today : nextTradingDay(today));
       if (isTradingDay(today)) show(nextTradingDay(today));
+      // the top-200 version: the latest session's STRONG list, which have 5-minute bars (Yahoo), and its trades so far
+      const sig = await vp.todaySignals({ now, gates: g });
+      const s2 = sig.variants?.strong200;
+      const m2 = s2?.filter;
+      console.log(`\nTop-200 version (${vp.PAPER_VARIANTS.strong200.label}; record from ${vp.PAPER_VARIANTS.strong200.startedAt}) · ${sig.live ? 'live' : 'last session'} ${sig.date || '–'}, candles to ${sig.lastBar || '–'}`);
+      if (m2) {
+        console.log(`  Trade today? ${word[m2.level]} (from the ${m2.levelAsOf} close) · STRONG in the top 200 at the ${m2.labelsAsOf} close: ${m2.strong.length}${m2.labelsStale ? ` (NSE's ${m2.prevSession} file not saved yet: latest list)` : ''}`);
+        console.log(`  With 5-minute data (${m2.withData.length}): ${m2.withData.join(', ') || 'none'}`);
+        console.log(`  No intraday data (${m2.noData.length}): ${m2.noData.join(', ') || 'none'}`);
+      }
+      if (s2?.off) console.log(`  ${s2.off}`);
+      for (const t of s2?.trades || []) console.log(`  ${t.symbol.replace('.NS', '')} ${t.side} ${t.time} · qty ${t.qty} · entry ${t.entry.toFixed(2)} stop ${t.stop.toFixed(2)} target ${t.target.toFixed(2)} · ${t.open ? 'open' : t.reason} ${t.exit.toFixed(2)} · ${rs(t.net)} after charges`);
+      if (s2 && !s2.trades.length && !s2.off) console.log('  No trades so far.');
       console.log('Paper only — no orders. Not advice.');
     }
   } catch (err) {

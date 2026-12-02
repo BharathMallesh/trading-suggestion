@@ -53,6 +53,7 @@
         <button type="button" data-sub="lbb" title="Best version of the popular YouTube swing strategies: Minervini trend template + Darvas box breakout + Weinstein 30-week exit; paper only">Leader box breakout</button>
         <button type="button" data-sub="bsr" title="Buy before a bonus or split goes ex, sell the day before the ex-date — passed 2023–24 and 2025–26 per trade; paper only">Bonus/split run-up</button>
         <button type="button" data-sub="ipo" title="Apply for the minimum retail lot in every mainboard IPO on its last day, sell at the listing open — a small add-on (≈ ₹3,500–17,000 a year per PAN in testing); paper only">IPO apply</button>
+        <button type="button" data-sub="mls1" title="Walk-forward ML model: at 09:25 short the one stock it scores lowest, stop 1.5%, out 15:15 — found by the 71,000-combination search; unproven, paper only">ML Short-1</button>
         <button type="button" data-sub="eda" title="Pre-registered forward test (30 Nov 2026): buy the 10 most liquid stocks at the open of the session after each monthly expiry, sell at its close; paper only">Day after expiry</button>
       </div>
     </nav>
@@ -1048,6 +1049,15 @@
         <div id="bsrOut" style="margin-top:10px">Loading…</div>
       </section>
 
+      <!-- ML Short-1: walk-forward ridge model, short the lowest-scored stock at 09:30 (found 2 Dec 2026); paper only (54-ml-short-one.js) -->
+      <section class="card span2" id="mls1Card">
+        <h2>ML Short-1 <span style="font-size:12px;color:var(--warn);font-weight:500">WALK-FORWARD MODEL · 1 SHORT A DAY · ₹1 LAKH · STOP 1.5% · OUT 15:15 · UNPROVEN · PAPER ONLY</span></h2>
+        <p class="hint">After every single rule failed, a learning model that weighs 13 signals together (gap, first 10 minutes, strength vs NIFTY, volume, recent days, distance from the 20-day average, VWAP) found one thing that held up:
+          at 09:25 <b>short the one stock it scores lowest</b> — usually a stock that opened sharply up and is stretched — stop 1.5% above entry, else buy back at 15:15. The model re-learns each month only from earlier days.
+          Backtest 2021 → Nov 2026: about +₹1.65 lakh at ₹1 lakh a trade after charges, 5 of 6 years positive — but it was found by a big search and the stop was chosen after seeing results, so it is <b>not proven</b>. Paper record from 3 Dec 2026. No broker orders. Not advice.</p>
+        <div id="mls1Out" style="margin-top:10px">Loading…</div>
+      </section>
+
       <!-- Day after expiry: the loop-24 calendar finding (E+1), pre-registered 30 Nov 2026 and tested forward only; paper only (53-expiry-day-after.js) -->
       <section class="card span2" id="edaCard">
         <h2>Day after expiry <span style="font-size:12px;color:var(--warn);font-weight:500">PRE-REGISTERED FORWARD TEST · 10 MOST LIQUID STOCKS · E+1 OPEN → CLOSE · ₹1 LAKH · ONCE A MONTH · PAPER ONLY</span></h2>
@@ -1323,6 +1333,7 @@
     <script src="/static/js/51-cp-tournament.js"></script>
     <script src="/static/js/52-cp-stocks.js"></script>
     <script src="/static/js/53-expiry-day-after.js"></script>
+    <script src="/static/js/54-ml-short-one.js"></script>
     <script src="/static/js/19-my-plan.js"></script>
     <script src="/static/js/20-rsi-swing.js"></script>
   </body>

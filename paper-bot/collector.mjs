@@ -14,6 +14,12 @@
 //   node paper-bot/collector.mjs                       # collect today
 //   node paper-bot/collector.mjs --groww-backfill 120  # optional backfill
 //   node paper-bot/collector.mjs --status              # what is stored
+//   node paper-bot/collector.mjs --strong-only         # only the STRONG stocks outside the lists (see below)
+//
+// The VWAP top-200 paper version trades every STRONG stock in the top 200, so after the usual lists the collector also
+// fetches the recent STRONG stocks that are not on them: 5-minute bars only, one Yahoo request at a time with a pause
+// (≤ MAX_EXTRA a day; Groww is never used for them). They are listed in data/candles/strong-extra.json and left out of
+// the gap check (they drop off the list as labels change, so their history is expected to stop).
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync } from 'fs';
 import { gzipSync, gunzipSync } from 'zlib';
@@ -27,6 +33,36 @@ import { tradingDaysBetween } from './market-calendar.mjs';
 const __dir = dirname(fileURLToPath(import.meta.url));
 const STORE = process.env.CANDLE_STORE || join(__dir, 'data', 'candles');
 export const STORED_INTERVALS = ['5m', '15m'];
+export const MAX_EXTRA = 40; // cap on extra STRONG stocks a day (normally 5–20)
+export const EXTRA_PAUSE_MS = 600; // pause between the extra requests
+const EXTRA_FILE = () => join(STORE, 'strong-extra.json');
+/** The STRONG stocks collected beyond the usual lists: { current: [...], ever: { symbol: lastListed } }. */
+export function readExtra() {
+  try {
+    return JSON.parse(readFileSync(EXTRA_FILE(), 'utf8'));
+  } catch {
+    return { current: [], ever: {} };
+  }
+}
+function writeExtra(current, date) {
+  const x = readExtra();
+  for (const s of current) x.ever[s] = date;
+  mkdirSync(STORE, { recursive: true });
+  const tmp = `${EXTRA_FILE()}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify({ updatedAt: new Date().toISOString(), date, current, ever: x.ever }, null, 1));
+  renameSync(tmp, EXTRA_FILE());
+}
+/** STRONG stocks not already in `symbols`, at most MAX_EXTRA (labels from the saved NSE files only; no request). */
+export function extraStrong(strong, symbols, max = MAX_EXTRA) {
+  const have = new Set(symbols);
+  return strong.filter((s) => /\.NS$/.test(s) && !have.has(s)).slice(0, max);
+}
+/** Collect the extra STRONG stocks: 5-minute only, one request at a time, a pause between them. */
+export async function collectExtra({ symbols, loadCandles = candles, now = Date.now(), pauseMs = EXTRA_PAUSE_MS, date = null } = {}) {
+  const rep = await collect({ symbols, intervals: ['5m'], loadCandles, now, concurrency: 1, pauseMs });
+  if (date) writeExtra(symbols, date);
+  return rep;
+}
 const BAR_SECS = { '5m': 300, '15m': 900 };
 
 // Stored gzip-compressed (≈40× smaller); plain .json files from before are still read and replaced on the next write.
@@ -84,19 +120,20 @@ const completed = (rows, interval, now = Date.now()) => rows.filter((b) => (b.ts
  * Fetch recent bars and merge them into the store.
  * @returns {Promise<{symbol, interval, before, after, added}[]>}
  */
-export async function collect({ symbols, intervals = STORED_INTERVALS, loadCandles = candles, now = Date.now(), retryDelayMs = 5000 } = {}) {
+export async function collect({ symbols, intervals = STORED_INTERVALS, loadCandles = candles, now = Date.now(), retryDelayMs = 5000, concurrency = 3, pauseMs = 0 } = {}) {
   const jobs = symbols.flatMap((s) => intervals.map((i) => [s, i]));
-  const first = await collectJobs(jobs, loadCandles, now);
+  const first = await collectJobs(jobs, loadCandles, now, concurrency, pauseMs);
   // one retry for failures (timeouts happen when Yahoo is busy right after the close)
   const failed = first.filter((r) => r.error);
   if (!failed.length) return first;
   await new Promise((r) => setTimeout(r, retryDelayMs));
-  const again = new Map((await collectJobs(failed.map((r) => [r.symbol, r.interval]), loadCandles, now)).map((r) => [`${r.symbol}|${r.interval}`, r]));
+  const again = new Map((await collectJobs(failed.map((r) => [r.symbol, r.interval]), loadCandles, now, concurrency, pauseMs)).map((r) => [`${r.symbol}|${r.interval}`, r]));
   return first.map((r) => (r.error ? again.get(`${r.symbol}|${r.interval}`) || r : r));
 }
 
-function collectJobs(jobs, loadCandles, now) {
-  return mapLimit(jobs, 3, async ([symbol, interval]) => {
+function collectJobs(jobs, loadCandles, now, concurrency = 3, pauseMs = 0) {
+  return mapLimit(jobs, concurrency, async ([symbol, interval]) => {
+    if (pauseMs) await new Promise((r) => setTimeout(r, pauseMs)); // paced (the extra STRONG stocks)
     const before = readStore(symbol, interval);
     try {
       const fresh = completed(await loadCandles(symbol, { period1: Math.floor(now / 1000) - 58 * 86400, interval }), interval, now) // Yahoo keeps ~60 days of 5m/15m: the first run fills them all;
@@ -177,8 +214,10 @@ export function storeGaps(want, interval = '5m') {
   }
   const stale = [];
   const holes = [];
+  const extra = readExtra().ever || {}; // the extra STRONG stocks: collected only while STRONG, so gaps are expected
   for (const f of readdirSync(dir).filter((x) => /\.json(\.gz)?$/.test(x))) {
     const sym = symOf(f);
+    if (extra[sym]) continue;
     const days = daysOf(readStore(sym, interval));
     if (!days.size) continue;
     const sorted = [...days].sort();
@@ -223,6 +262,31 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   }
   const symbols = [...new Set([...EVAL_UNIVERSE, ...PAPER.symbols, ...VIDEO_STOCKS, ...nifty50, '^NSEI', '^INDIAVIX'])];
+  // the VWAP top-200 version's STRONG stocks outside these lists (saved NSE files only; updown-outlook.mjs does not import this file)
+  const strongExtra = async () => {
+    try {
+      const r = await (await import('./updown-outlook.mjs')).recentStrong();
+      return { asOf: r.asOf, list: extraStrong(r.symbols, symbols) };
+    } catch (err) {
+      console.log(`  STRONG stocks: not available (${err.message.slice(0, 80)}) — only the usual lists collected`);
+      return { asOf: null, list: [] };
+    }
+  };
+  const runExtra = async () => {
+    const { asOf, list } = await strongExtra();
+    if (!list.length) return [];
+    let rep = [];
+    try {
+      rep = await collectExtra({ symbols: list, date: asOf });
+    } catch (err) {
+      console.log(`  STRONG extra: failed (${err.message.slice(0, 80)}) — the usual lists are already saved`);
+      return [];
+    }
+    const failed = rep.filter((r) => r.error);
+    console.log(`STRONG extra (labels to ${asOf}): ${list.length} stocks, 5-minute only — ${list.length} Yahoo requests, one at a time ${EXTRA_PAUSE_MS} ms apart (+1 retry per failure) · +${rep.reduce((a, r) => a + r.added, 0)} bars · ${failed.length} failed`);
+    for (const r of rep) console.log(`  ${r.symbol.padEnd(16)} ${r.error ? `failed: ${r.error}` : `+${r.added} bars (now ${r.after})`}`);
+    return rep;
+  };
   try {
     if (args.includes('--compress')) {
       console.log(`Compressed ${compressStore()} files.`);
@@ -230,6 +294,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const st = storeStatus();
       if (!st.length) console.log('Store is empty — run without flags after the close.');
       for (const s of st) console.log(`${s.interval.padEnd(4)} ${s.symbol.padEnd(16)} ${String(s.bars).padStart(6)} bars · ${s.days} days · ${s.from} → ${s.to}`);
+    } else if (args.includes('--strong-only')) {
+      await runExtra();
     } else if (args.includes('--groww-backfill')) {
       const days = Number(args[args.indexOf('--groww-backfill') + 1]) || 60;
       const rep = await backfillGroww({ symbols, days });
@@ -240,6 +306,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const failed = rep.filter((r) => r.error);
       console.log(`Collected ${rep.length} series · +${added} new bars · ${failed.length} failed`);
       for (const r of failed) console.log(`  ${r.symbol} ${r.interval}: ${r.error}`);
+      await runExtra(); // after the usual lists, so they are never delayed or broken by it
       const st = storeStatus();
       const days = Math.max(0, ...st.map((s) => s.days));
       console.log(`Store: ${st.length} series, up to ${days} trading days of intraday history.`);

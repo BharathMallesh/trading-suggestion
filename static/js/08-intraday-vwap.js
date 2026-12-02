@@ -19,7 +19,10 @@ function vpbRender(d) {
       `<div class="note">${esc(b.note)}</div>`;
   }
   const p = d.paper;
-  html += `<div style="font-size:14px;margin-top:10px"><b>Live paper record</b> ${p.startedAt ? `since ${esc(p.startedAt)}` : '(starts with the first session after today)'} — recorded every trading day after the close, for the video's rules, the improved version, the morning scanner and (from ${esc(p.filteredFrom || '2026-12-01')}) the filtered version side by side.</div>`;
+  html += `<div style="font-size:14px;margin-top:10px"><b>Live paper record</b> ${p.startedAt ? `since ${esc(p.startedAt)}` : '(starts with the first session after today)'} — recorded every trading day after the close, for the video's rules, the improved version, the morning scanner, (from ${esc(p.filteredFrom || '2026-12-01')}) the filtered version and (from ${esc(p.strongFrom || '2026-12-03')}) the filtered version on every STRONG top-200 stock, side by side.</div>`;
+  const ud = Object.entries(p.universeDays || {}).sort(([a], [b]) => b.localeCompare(a)).slice(0, 10);
+  if (ud.length) html += `<details style="margin-top:4px"><summary style="cursor:pointer;font-size:13px">Top-200 version: each recorded session's check</summary><table style="font-size:12px"><thead><tr><th style="text-align:left">Session</th><th>Trade today?</th><th style="text-align:left">STRONG (labels at close)</th><th style="text-align:left">No intraday data</th></tr></thead><tbody>${ud.map(([d, x]) =>
+    `<tr><td style="text-align:left">${esc(d)}</td><td>${esc({ go: 'GO', careful: 'CAREFUL', stay: 'STAY OUT' }[x.level] || '–')}</td><td style="text-align:left;white-space:normal">${x.strong.length} (${esc(x.labelsAsOf || '–')}): ${esc(x.strong.join(', '))}</td><td style="text-align:left;white-space:normal">${x.noData.length ? esc(x.noData.join(', ')) : 'none'}</td></tr>`).join('')}</tbody></table></details>`;
   const imp = d.improve?.pick;
   if (imp) html += `<div class="note">Improvement test (chosen on the first half, judged on the second): best was <b>${esc(imp.name)}</b> — ${imp.testVideoStocks.avgNetRs >= 0 ? '+' : '−'}₹${Math.abs(Math.round(imp.testVideoStocks.avgNetRs))}/trade on the video stocks but ${imp.testWiderStocks.avgNetRs >= 0 ? '+' : '−'}₹${Math.abs(Math.round(imp.testWiderStocks.avgNetRs))}/trade on 16 other stocks → ${imp.adopt ? 'adopted' : 'not adopted'}.</div>`;
   const r2 = d.improve?.round2;
@@ -74,7 +77,7 @@ function vpfBox(f) {
   const P = { build: '2020–22 (build)', check: '2023–24 (check)', test: `2025 → ${String(f.to || '').slice(0, 7)} (test)` };
   const cell = (x) => !x?.trades ? '<td>0</td><td>–</td><td>–</td><td>–</td><td>–</td>' : `<td>${x.trades}</td><td>${Math.round(x.winRate * 100)}%</td><td>${rs(x.avgGross)} / <b style="color:${col(x.avgNet)}">${rs(x.avgNet)}</b></td><td style="color:${col(x.total)}"><b>${rs(x.total)}</b></td><td>${x.tStat?.toFixed(1) ?? '–'}</td>`;
   const rows = [...Object.entries(f.variants).map(([k, v]) => [k, v]), ...Object.entries(f.bases || {}).filter(([k]) => k === 'improved' || k === 'video').map(([k, v]) => [k === 'improved' ? 'base' : 'base (video)', v])];
-  const line = ([k, v]) => Object.keys(P).map((p, i) => `<tr${v.main ? ' style="background:var(--soft)"' : ''}>${i === 0 ? `<td rowspan="3" style="text-align:left;white-space:normal;min-width:180px">${v.main ? '<b>' : ''}${esc(k.startsWith('base') ? '' : k + ' ')}${esc(v.label)}${v.main ? '</b>' : ''}</td>` : ''}<td style="text-align:left">${P[p]}</td>${cell(v.per[p])}${i === 0 ? `<td rowspan="3">${rs(v.all.noBest10)}</td><td rowspan="3" style="color:${v.works ? 'var(--up)' : 'var(--down)'}"><b>${v.works ? 'passes' : 'fails'}</b></td>` : ''}</tr>`).join('');
+  const line = ([k, v]) => Object.keys(P).map((p, i) => `<tr${v.main ? ' style="background:var(--soft)"' : ''}>${i === 0 ? `<td rowspan="3" style="text-align:left;white-space:normal;min-width:180px">${v.main ? '<b>' : ''}${esc(k.startsWith('base') ? '' : k + ' ')}${esc(v.label)}${v.main ? '</b>' : ''}</td>` : ''}<td style="text-align:left">${P[p]}</td>${cell(v.per[p])}${i === 0 ? `<td rowspan="3">${rs(v.all.noBest10)}</td><td rowspan="3" style="color:${v.works ? 'var(--up)' : 'var(--down)'}"><b>${v.works ? 'passes' : 'fails'}</b>${v.check ? '<br><span class="note" style="display:inline">check only</span>' : ''}</td>` : ''}</tr>`).join('');
   const m = f.variants.F3;
   const vs = m?.versus?.all;
   const lv = f.levels?.all;
@@ -82,6 +85,7 @@ function vpfBox(f) {
   return `<div style="margin:0 0 10px;padding:10px 12px;border-radius:10px;border:1px solid var(--down);font-size:13px"><b>Filtered version — 5-year test</b> <span class="note" style="display:inline">(GO days from "Trade today?" + STRONG stocks from Up/Down, buys only; both decided from closes before the open; rules fixed before the test; ${esc(f.from)} → ${esc(f.to)}, after charges)</span>
     <div style="margin:6px 0;padding:8px 10px;border-radius:8px;background:var(--soft)"><b style="color:${m?.works ? 'var(--up)' : 'var(--down)'}">Verdict: ${esc(f.verdict || '')}</b>${vs ? ` The filters mostly remove trades, not losing trades: the main version kept ${vs.kept.trades} of ${vs.base.trades} unfiltered trades (${rs(vs.kept.avg)} a trade) and added ${vs.added.trades} (${rs(vs.added.avg)}), while the ${vs.removed.trades} it skipped averaged ${rs(vs.removed.avg)} — about the same loss per trade. It lost before charges too (${rs(m.all.avgGross)} a trade).` : ''}</div>
     <div style="overflow-x:auto"><table style="font-size:12px;white-space:nowrap"><thead><tr><th style="text-align:left">Version</th><th style="text-align:left">Period</th><th>Trades</th><th>Won</th><th>Avg before / after charges</th><th>Total</th><th>t (by day)</th><th>2020→ without best 10</th><th>Bar</th></tr></thead><tbody>${rows.map(line).join('')}</tbody></table></div>
+    ${f.f7Verdict ? `<div style="margin:6px 0;padding:8px 10px;border-radius:8px;background:var(--soft)"><b style="color:${f.variants.F7?.works ? 'var(--up)' : 'var(--down)'}">F7, the top-200 paper version:</b> ${esc(f.f7Verdict)}</div>` : ''}
     ${lvLine ? `<div class="note">"Trade today?" intraday level, 2020 →: ${lvLine}. GO days were not better days for this strategy.</div>` : ''}
     <div class="note">Bar for "works" (set before the test): profit after charges in all three periods, t ≥ 2 in 2020–22, a profit without the best 10 trades, and more than ₹1 lakh in an arbitrage fund (${rs(m?.arbitrage)} after tax) once the profit is taxed at 31.2% — the main version made ${rs(m?.afterTax)}. A second, independent computation matched the main version exactly. Paper only — not advice.</div></div>`;
 }
@@ -93,6 +97,19 @@ function vpfMorning(m, title) {
   return `<div style="font-size:13px;margin-top:4px">${esc(title)} ${esc(m.session)}: "Trade today?" <b style="color:${col[m.level] || 'var(--muted)'}">${esc(word[m.level] || 'not available')}</b> <span class="note" style="display:inline">(from the ${esc(m.levelAsOf || '–')} close${m.signs?.length ? ': ' + esc(m.signs.join('; ')) : ', no warning signs'})</span>
     · Up/Down at the ${esc(m.labelsAsOf || '–')} close: ${Object.entries(m.labels || {}).map(([s, l]) => `${esc(s)} <b style="color:${l === 'strong' ? 'var(--up)' : l === 'weak' ? 'var(--down)' : 'var(--muted)'}">${esc((l || '–').toUpperCase())}</b>`).join(', ')}
     → ${!m.good ? '<b style="color:var(--down)">No trades today: not a good day.</b>' : m.qualifying?.length ? `good stocks today (buys only): <b>${esc(m.qualifying.join(', '))}</b>` : '<b>No trades today: none of the 4 stocks is STRONG.</b>'}</div>`;
+}
+// the top-200 version's morning check: the level, every STRONG stock in the top 200, and which have 5-minute bars today
+function vpfStrong(m, title) {
+  if (!m) return '';
+  const word = { go: 'GO', careful: 'BE CAREFUL', stay: 'STAY OUT' };
+  const col = { go: 'var(--up)', careful: 'var(--warn)', stay: 'var(--down)' };
+  const noData = new Set(m.noData || []);
+  const list = (m.strong || []).map((s) => m.withData == null ? esc(s) : noData.has(s) ? `<span style="color:var(--muted)">${esc(s)} (no intraday data)</span>` : `<b>${esc(s)}</b>`).join(', ');
+  return `<div style="font-size:13px;margin-top:4px">${esc(title)} ${esc(m.session)}: "Trade today?" <b style="color:${col[m.level] || 'var(--muted)'}">${esc(word[m.level] || 'not available')}</b> <span class="note" style="display:inline">(from the ${esc(m.levelAsOf || '–')} close${m.signs?.length ? ': ' + esc(m.signs.join('; ')) : ', no warning signs'})</span>
+    · STRONG in the top 200 at the ${esc(m.labelsAsOf || '–')} close (${(m.strong || []).length}): ${list || 'none'}
+    ${m.withData == null ? '<span class="note" style="display:inline">— intraday data is checked once the session\'s candles arrive</span>' : `<span class="note" style="display:inline">— ${m.withData.length} with 5-minute data${m.noData.length ? `, ${m.noData.length} without (never traded, prices not guessed)` : ''}</span>`}
+    ${m.labelsStale ? `<div class="note" style="color:var(--warn)">The labels are from the ${esc(m.labelsAsOf)} close: NSE's file for ${esc(m.prevSession)} is not saved yet, so this is the latest list available.</div>` : ''}
+    → ${!m.good ? '<b style="color:var(--down)">No trades today: not a good day.</b>' : '<b>Buys only, in any of these; at most 2 trades a day, 1 per stock.</b>'}</div>`;
 }
 // your capital / risk % (kept in this browser only)
 const SIZE_KEY = 'vpbSize';
@@ -145,7 +162,12 @@ async function vpbToday() {
     let h = '';
     for (const v of Object.values(d.variants || {})) {
       h += `<div style="font-size:13px;margin-top:8px"><b>${esc(v.label)}</b> — ${v.trades.length ? `${v.trades.length} trade${v.trades.length > 1 ? 's' : ''}, <span style="color:${v.netRs >= 0 ? 'var(--up)' : 'var(--down)'}">${rs(v.netRs)}</span>` : 'no trades'}${d.live ? ` · ${v.slotsLeft} slot${v.slotsLeft === 1 ? '' : 's'} left today` : ''}</div>`;
-      if (v.gated) {
+      if (v.gated && v.universe === 'strong') {
+        h += v.upcoming ? vpfStrong(v.upcoming, 'Today') : '';
+        h += vpfStrong(v.filter, v.upcoming ? 'Last session' : d.live ? 'Today' : 'Session');
+        if (v.off && !v.filter && !v.trades.length) h += `<div class="note">${esc(v.off)}</div>`;
+        if (v.recordFrom) h += `<div class="note">Paper record from ${esc(v.recordFrom)}${d.date && d.date < v.recordFrom ? ' — trades shown before then are a preview, not recorded' : ''}. Same live replay and record as the other versions.</div>`;
+      } else if (v.gated) {
         h += d.upcoming ? vpfMorning(d.upcoming, 'Today') : '';
         h += vpfMorning(v.filter, d.upcoming ? 'Last session' : d.live ? 'Today' : 'Session');
         if (v.off && !v.filter && !v.trades.length) h +=`<div class="note">${esc(v.off)}</div>`;
@@ -160,7 +182,7 @@ async function vpbToday() {
     const st = (d.stocks || []).filter((x) => x.video || x.inPlay);
     if (st.length) h += `<details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px">Where each stock stands (4 video stocks + scanner stocks that moved ≥ 0.5% by 09:30)</summary>
       <table style="font-size:12px"><thead><tr><th style="text-align:left">Stock</th><th>Price</th><th>20 MA</th><th>VWAP</th><th>Trend now</th><th>Daily trend</th><th>Move by 09:30</th></tr></thead><tbody>${st.map((x) =>
-        `<tr><td style="text-align:left">${esc(x.symbol.replace('.NS', ''))}${x.video ? '' : ' <span class="note" style="display:inline">scanner</span>'}</td><td>${x.price.toFixed(1)}</td><td>${x.ma?.toFixed(1) ?? '–'}</td><td>${x.vwap.toFixed(1)}</td><td style="color:${x.trend === 'up' ? 'var(--up)' : x.trend === 'down' ? 'var(--down)' : 'var(--muted)'}">${x.trend === 'up' ? 'above both → longs only' : x.trend === 'down' ? 'below both → shorts only' : 'mixed → no trade'}</td><td>${esc(x.dailyTrend || '–')}</td><td>${x.gapPct == null ? '–' : (x.gapPct >= 0 ? '+' : '') + x.gapPct.toFixed(2) + '%'}</td></tr>`).join('')}</tbody></table></details>`;
+        `<tr><td style="text-align:left">${esc(x.symbol.replace('.NS', ''))}${x.video ? '' : ` <span class="note" style="display:inline">${x.strong ? 'STRONG' : 'scanner'}</span>`}</td><td>${x.price.toFixed(1)}</td><td>${x.ma?.toFixed(1) ?? '–'}</td><td>${x.vwap.toFixed(1)}</td><td style="color:${x.trend === 'up' ? 'var(--up)' : x.trend === 'down' ? 'var(--down)' : 'var(--muted)'}">${x.trend === 'up' ? 'above both → longs only' : x.trend === 'down' ? 'below both → shorts only' : 'mixed → no trade'}</td><td>${esc(x.dailyTrend || '–')}</td><td>${x.gapPct == null ? '–' : (x.gapPct >= 0 ? '+' : '') + x.gapPct.toFixed(2) + '%'}</td></tr>`).join('')}</tbody></table></details>`;
     h += `<div class="note">${esc(d.note || '')}</div>`;
     $('vpbToday').innerHTML = h;
     return d.live;

@@ -232,7 +232,7 @@ test('wiring: route, evening job, sub-tab, card, script, research summary', () =
   assert.match(html, /<div id="edaOut"/);
   assert.match(html, /\/static\/js\/53-expiry-day-after\.js/);
   assert.match(js, /eda: \/\^Day after expiry\//);
-  assert.match(js, /IPO apply\|Day after expiry\|Matrix calendar\)\//);
+  assert.match(js, /IPO apply\|Day after expiry\|(ML Short-1\|)?Matrix calendar\)\//);
   const card = readFileSync('static/js/53-expiry-day-after.js', 'utf8');
   assert.match(card, /api\('\/api\/expiry-day-after'\)/);
   assert.match(card, /Found after looking, so not proven/);

@@ -9,7 +9,10 @@
 //   node paper-bot/market-calendar.mjs            # show upcoming holidays
 //   node paper-bot/market-calendar.mjs --refresh  # fetch NSE's list
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeJsonAtomic } from '../util.mjs';
@@ -61,17 +64,36 @@ export const nseDate = (s) => {
   return MONTHS[m] ? `${y}-${MONTHS[m]}-${d.padStart(2, '0')}` : null;
 };
 
-/** Fetch NSE's holiday list (needs the site's cookies first) and save it. */
-export async function refreshHolidays({ fetchFn = fetch } = {}) {
-  const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
-  const home = await fetchFn('https://www.nseindia.com/', { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
-  const cookie = (home.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
-  const res = await fetchFn('https://www.nseindia.com/api/holiday-master?type=trading', {
-    headers: { 'User-Agent': UA, Accept: 'application/json', Referer: 'https://www.nseindia.com/resources/exchange-communication-holidays', Cookie: cookie },
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!res.ok) throw new Error(`NSE holiday list HTTP ${res.status}`);
-  const j = await res.json();
+const NSE_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
+/** NSE's API through curl with a cookie jar: Node's own fetch fails against NSE (HTTP/2 stream error → "fetch failed"). */
+async function curlNseJson(url) {
+  const run = promisify(execFile);
+  const dir = mkdtempSync(join(tmpdir(), 'nse-hol-'));
+  const jar = join(dir, 'cj.txt');
+  const base = ['-s', '-L', '--compressed', '--max-time', '60', '-b', jar, '-c', jar, '-A', NSE_UA, '-H', 'Accept-Language: en-US,en;q=0.9', '-H', 'Referer: https://www.nseindia.com/resources/exchange-communication-holidays'];
+  try {
+    await run('curl', [...base, '-H', 'Accept: text/html,*/*;q=0.8', '-o', '/dev/null', 'https://www.nseindia.com/']).catch(() => {});
+    await new Promise((r) => setTimeout(r, 800));
+    const { stdout } = await run('curl', [...base, '-H', 'Accept: application/json', url], { maxBuffer: 20 * 1024 * 1024 });
+    return JSON.parse(stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Fetch NSE's holiday list and save it, keeping years already saved (NSE's list only covers the current/next year). */
+export async function refreshHolidays({ fetchFn = null } = {}) {
+  let j;
+  if (fetchFn) {
+    const home = await fetchFn('https://www.nseindia.com/', { headers: { 'User-Agent': NSE_UA }, signal: AbortSignal.timeout(20000) });
+    const cookie = (home.headers?.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
+    const res = await fetchFn('https://www.nseindia.com/api/holiday-master?type=trading', {
+      headers: { 'User-Agent': NSE_UA, Accept: 'application/json', Referer: 'https://www.nseindia.com/resources/exchange-communication-holidays', Cookie: cookie },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) throw new Error(`NSE holiday list HTTP ${res.status}`);
+    j = await res.json();
+  } else j = await curlNseJson('https://www.nseindia.com/api/holiday-master?type=trading');
   const list = {};
   for (const x of j.CM || []) {
     const d = nseDate(x.tradingDate);
@@ -79,7 +101,15 @@ export async function refreshHolidays({ fetchFn = fetch } = {}) {
     if (d && wd >= 1 && wd <= 5) list[d] = x.description;
   }
   if (!Object.keys(list).length) throw new Error('NSE holiday list was empty');
-  writeJsonAtomic(FILE(), { at: new Date().toISOString(), source: 'nseindia.com holiday-master (CM)', holidays: list });
+  // keep earlier years already saved; NSE's answer wins for the years it covers
+  let prev = {};
+  try {
+    prev = existsSync(FILE()) ? JSON.parse(readFileSync(FILE(), 'utf8')).holidays || {} : {};
+  } catch {}
+  const years = new Set(Object.keys(list).map((d) => d.slice(0, 4)));
+  const merged = Object.fromEntries(Object.entries(prev).filter(([d]) => !years.has(d.slice(0, 4))));
+  Object.assign(merged, list);
+  writeJsonAtomic(FILE(), { at: new Date().toISOString(), source: 'nseindia.com holiday-master (CM)', holidays: Object.fromEntries(Object.entries(merged).sort()) });
   resetHolidays();
   return list;
 }
